@@ -757,6 +757,141 @@ app.patch(
   }
 );
 
+// Bulk import and update foods
+app.post("/api/projects/:projectId/foods/bulk", async (request, reply) => {
+  const client = await pool.connect();
+
+  try {
+    const projectId = Number(request.params.projectId);
+    const { foods } = request.body ?? {};
+
+    if (!Number.isSafeInteger(projectId) || projectId <= 0) {
+      return reply.code(400).send({
+        status: "error",
+        message: "Invalid project ID",
+      });
+    }
+
+    if (!Array.isArray(foods) || foods.length === 0 || foods.length > 2000) {
+      return reply.code(400).send({
+        status: "error",
+        message: "Foods must be a non-empty array with at most 2000 items",
+      });
+    }
+
+    const project = await client.query(
+      "SELECT id FROM projects WHERE id = $1 AND is_active = true",
+      [projectId]
+    );
+
+    if (project.rowCount === 0) {
+      return reply.code(404).send({
+        status: "error",
+        message: "Project not found",
+      });
+    }
+
+    await client.query("BEGIN");
+
+    const categoryResult = await client.query(
+      `SELECT id, category_name
+       FROM food_categories
+       WHERE project_id = $1 AND is_active = true`,
+      [projectId]
+    );
+
+    const subcategoryResult = await client.query(
+      `SELECT id, category_id, subcategory_name
+       FROM food_subcategories
+       WHERE is_active = true`,
+    );
+
+    const categoryMap = new Map(
+      categoryResult.rows.map((item) => [item.category_name.trim(), item.id])
+    );
+
+    const subcategoryMap = new Map(
+      subcategoryResult.rows.map((item) => [
+        `${item.category_id}:${item.subcategory_name.trim()}`,
+        item.id,
+      ])
+    );
+
+    const seen = new Set();
+    let inserted = 0;
+    let updated = 0;
+
+    for (const item of foods) {
+      const code = String(item.code ?? "").trim();
+      const name = String(item.name ?? "").trim();
+      const group = String(item.group ?? "").trim();
+      const subgroup = String(item.subgroup ?? "").trim();
+
+      if (!code || !name || !group) {
+        throw new Error("Every food requires code, name and group");
+      }
+
+      if (seen.has(code)) {
+        throw new Error(`Duplicate food code in uploaded file: ${code}`);
+      }
+
+      seen.add(code);
+
+      const categoryId = categoryMap.get(group);
+
+      if (!categoryId) {
+        throw new Error(`Category not found or inactive: ${group}`);
+      }
+
+      const subcategoryId = subgroup
+        ? subcategoryMap.get(`${categoryId}:${subgroup}`)
+        : null;
+
+      if (subgroup && !subcategoryId) {
+        throw new Error(`Subcategory not found or inactive: ${subgroup}`);
+      }
+
+      const result = await client.query(
+        `INSERT INTO foods
+         (project_id, food_code, food_name, category_id, subcategory_id, is_active)
+         VALUES ($1, $2, $3, $4, $5, true)
+         ON CONFLICT (project_id, food_code)
+         DO UPDATE SET
+           food_name = EXCLUDED.food_name,
+           category_id = EXCLUDED.category_id,
+           subcategory_id = EXCLUDED.subcategory_id
+         RETURNING (xmax = 0) AS was_inserted`,
+        [projectId, code, name, categoryId, subcategoryId]
+      );
+
+      if (result.rows[0].was_inserted) {
+        inserted++;
+      } else {
+        updated++;
+      }
+    }
+
+    await client.query("COMMIT");
+
+    return {
+      status: "success",
+      inserted,
+      updated,
+      total: inserted + updated,
+    };
+  } catch (error) {
+    await client.query("ROLLBACK");
+    app.log.error(error);
+
+    return reply.code(400).send({
+      status: "error",
+      message: error.message || "Bulk import failed",
+    });
+  } finally {
+    client.release();
+  }
+});
+
 // Start server
 const port = Number(process.env.PORT ?? 3000);
 
