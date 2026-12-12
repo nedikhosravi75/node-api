@@ -488,7 +488,7 @@ app.post("/api/projects/:projectId/foods", async (request, reply) => {
 });
 
 // Update an existing food
-app.put("/api/foods/:foodId", async (request, reply) => {
+app.put("/api/projects/:projectId/foods/:foodId", async (request, reply) => {
   try {
     const foodId = Number(request.params.foodId);
     const {
