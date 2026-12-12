@@ -44,6 +44,36 @@ app.get("/api/db-check", async (request, reply) => {
   }
 });
 
+// Get all active projects
+app.get("/api/projects", async (request, reply) => {
+  try {
+    const result = await pool.query(
+      `SELECT
+         id,
+         project_code,
+         project_name,
+         description,
+         is_active
+       FROM projects
+       WHERE is_active = true
+       ORDER BY id`
+    );
+
+    return {
+      status: "success",
+      count: result.rowCount,
+      projects: result.rows,
+    };
+  } catch (error) {
+    app.log.error(error);
+
+    return reply.code(500).send({
+      status: "error",
+      message: "Could not retrieve projects",
+    });
+  }
+});
+
 // Get active food categories by project ID
 app.get("/api/projects/:projectId/food-categories", async (request, reply) => {
   try {
