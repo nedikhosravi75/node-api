@@ -44,36 +44,125 @@ app.get("/api/db-check", async (request, reply) => {
   }
 });
 
-// Get active projects
-app.get("/api/projects", async (request, reply) => {
+// Get active food categories by project ID
+app.get("/api/projects/:projectId/food-categories", async (request, reply) => {
   try {
-    const result = await pool.query(`
-      SELECT
-        id,
-        project_code,
-        project_name,
-        description,
-        is_active
-      FROM projects
-      WHERE is_active = true
-      ORDER BY project_code
-    `);
+    const projectId = Number(request.params.projectId);
+
+    if (!Number.isSafeInteger(projectId) || projectId <= 0) {
+      return reply.code(400).send({
+        status: "error",
+        message: "Invalid project ID",
+      });
+    }
+
+    const projectResult = await pool.query(
+      `SELECT id, project_code, project_name
+       FROM projects
+       WHERE id = $1 AND is_active = true`,
+      [projectId]
+    );
+
+    if (projectResult.rowCount === 0) {
+      return reply.code(404).send({
+        status: "error",
+        message: "Project not found",
+      });
+    }
+
+    const result = await pool.query(
+      `SELECT
+         id,
+         project_id,
+         category_code,
+         category_name,
+         description,
+         is_active
+       FROM food_categories
+       WHERE project_id = $1
+         AND is_active = true
+       ORDER BY category_code`,
+      [projectId]
+    );
 
     return {
       status: "success",
+      project: projectResult.rows[0],
       count: result.rowCount,
-      projects: result.rows,
+      categories: result.rows,
     };
   } catch (error) {
     app.log.error(error);
 
     return reply.code(500).send({
       status: "error",
-      message: "Could not retrieve projects",
+      message: "Could not retrieve food categories",
     });
   }
 });
 
+// Get active subcategories by category ID
+app.get("/api/categories/:categoryId/subcategories", async (request, reply) => {
+  try {
+    const categoryId = Number(request.params.categoryId);
+
+    if (!Number.isSafeInteger(categoryId) || categoryId <= 0) {
+      return reply.code(400).send({
+        status: "error",
+        message: "Invalid category ID",
+      });
+    }
+
+    const categoryResult = await pool.query(
+      `SELECT
+         fc.id,
+         fc.project_id,
+         fc.category_code,
+         fc.category_name
+       FROM food_categories fc
+       JOIN projects p ON p.id = fc.project_id
+       WHERE fc.id = $1
+         AND fc.is_active = true
+         AND p.is_active = true`,
+      [categoryId]
+    );
+
+    if (categoryResult.rowCount === 0) {
+      return reply.code(404).send({
+        status: "error",
+        message: "Category not found",
+      });
+    }
+
+    const result = await pool.query(
+      `SELECT
+         id,
+         category_id,
+         subcategory_name,
+         description,
+         is_active
+       FROM food_subcategories
+       WHERE category_id = $1
+         AND is_active = true
+       ORDER BY subcategory_name`,
+      [categoryId]
+    );
+
+    return {
+      status: "success",
+      category: categoryResult.rows[0],
+      count: result.rowCount,
+      subcategories: result.rows,
+    };
+  } catch (error) {
+    app.log.error(error);
+
+    return reply.code(500).send({
+      status: "error",
+      message: "Could not retrieve food subcategories",
+    });
+  }
+});
 // Get centers by project ID
 app.get("/api/projects/:projectId/centers", async (request, reply) => {
   try {
