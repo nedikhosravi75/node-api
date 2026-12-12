@@ -345,9 +345,11 @@ app.get("/api/projects/:projectId/foods", async (request, reply) => {
     const result = await pool.query(
       `SELECT
          f.id,
+         f.project_id,
          f.food_code,
          f.food_name,
          f.description,
+         f.is_active,
          fc.id AS category_id,
          fc.category_name,
          fs.id AS subcategory_id,
@@ -360,7 +362,6 @@ app.get("/api/projects/:projectId/foods", async (request, reply) => {
          ON fs.id = f.subcategory_id
         AND fs.category_id = fc.id
        WHERE f.project_id = $1
-         AND f.is_active = true
        ORDER BY f.food_code`,
       [projectId]
     );
@@ -376,6 +377,258 @@ app.get("/api/projects/:projectId/foods", async (request, reply) => {
     return reply.code(500).send({
       status: "error",
       message: "Could not retrieve project foods",
+    });
+  }
+});
+
+// Create a new food
+app.post("/api/projects/:projectId/foods", async (request, reply) => {
+  try {
+    const projectId = Number(request.params.projectId);
+    const {
+      food_code,
+      food_name,
+      description,
+      category_id,
+      subcategory_id,
+    } = request.body ?? {};
+
+    if (!Number.isSafeInteger(projectId) || projectId <= 0) {
+      return reply.code(400).send({
+        status: "error",
+        message: "Invalid project ID",
+      });
+    }
+
+    if (
+      typeof food_code !== "string" ||
+      !food_code.trim() ||
+      typeof food_name !== "string" ||
+      !food_name.trim()
+    ) {
+      return reply.code(400).send({
+        status: "error",
+        message: "Food code and name are required",
+      });
+    }
+
+    const categoryId = Number(category_id);
+    const subcategoryId = Number(subcategory_id);
+
+    if (
+      !Number.isSafeInteger(categoryId) || categoryId <= 0 ||
+      !Number.isSafeInteger(subcategoryId) || subcategoryId <= 0
+    ) {
+      return reply.code(400).send({
+        status: "error",
+        message: "Valid category and subcategory are required",
+      });
+    }
+
+    const project = await pool.query(
+      "SELECT id FROM projects WHERE id = $1 AND is_active = true",
+      [projectId]
+    );
+
+    if (project.rowCount === 0) {
+      return reply.code(404).send({
+        status: "error",
+        message: "Project not found",
+      });
+    }
+
+    const result = await pool.query(
+      `INSERT INTO foods
+       (project_id, food_code, food_name, description, category_id, subcategory_id, is_active)
+       SELECT $1, $2, $3, $4, fc.id, fs.id, true
+       FROM food_categories fc
+       JOIN food_subcategories fs
+         ON fs.category_id = fc.id
+       WHERE fc.id = $5
+         AND fc.project_id = $1
+         AND fs.id = $6
+       RETURNING *`,
+      [
+        projectId,
+        food_code.trim(),
+        food_name.trim(),
+        typeof description === "string" && description.trim()
+          ? description.trim()
+          : null,
+        categoryId,
+        subcategoryId,
+      ]
+    );
+
+    if (result.rowCount === 0) {
+      return reply.code(400).send({
+        status: "error",
+        message: "Category or subcategory does not belong to this project",
+      });
+    }
+
+    return reply.code(201).send({
+      status: "success",
+      food: result.rows[0],
+    });
+  } catch (error) {
+    if (error.code === "23505") {
+      return reply.code(409).send({
+        status: "error",
+        message: "This food code already exists in this project",
+      });
+    }
+
+    app.log.error(error);
+    return reply.code(500).send({
+      status: "error",
+      message: "Could not create food",
+    });
+  }
+});
+
+// Update an existing food
+app.put("/api/foods/:foodId", async (request, reply) => {
+  try {
+    const foodId = Number(request.params.foodId);
+    const {
+      food_code,
+      food_name,
+      description,
+      category_id,
+      subcategory_id,
+    } = request.body ?? {};
+
+    if (!Number.isSafeInteger(foodId) || foodId <= 0) {
+      return reply.code(400).send({
+        status: "error",
+        message: "Invalid food ID",
+      });
+    }
+
+    if (
+      typeof food_code !== "string" ||
+      !food_code.trim() ||
+      typeof food_name !== "string" ||
+      !food_name.trim()
+    ) {
+      return reply.code(400).send({
+        status: "error",
+        message: "Food code and name are required",
+      });
+    }
+
+    const categoryId = Number(category_id);
+    const subcategoryId = Number(subcategory_id);
+
+    if (
+      !Number.isSafeInteger(categoryId) || categoryId <= 0 ||
+      !Number.isSafeInteger(subcategoryId) || subcategoryId <= 0
+    ) {
+      return reply.code(400).send({
+        status: "error",
+        message: "Valid category and subcategory are required",
+      });
+    }
+
+    const result = await pool.query(
+      `UPDATE foods f
+       SET food_code = $1,
+           food_name = $2,
+           description = $3,
+           category_id = fc.id,
+           subcategory_id = fs.id
+       FROM food_categories fc
+       JOIN food_subcategories fs
+         ON fs.category_id = fc.id
+       WHERE f.id = $4
+         AND fc.id = $5
+         AND fs.id = $6
+         AND fc.project_id = f.project_id
+       RETURNING f.*`,
+      [
+        food_code.trim(),
+        food_name.trim(),
+        typeof description === "string" && description.trim()
+          ? description.trim()
+          : null,
+        foodId,
+        categoryId,
+        subcategoryId,
+      ]
+    );
+
+    if (result.rowCount === 0) {
+      return reply.code(404).send({
+        status: "error",
+        message: "Food not found or category is invalid",
+      });
+    }
+
+    return {
+      status: "success",
+      food: result.rows[0],
+    };
+  } catch (error) {
+    if (error.code === "23505") {
+      return reply.code(409).send({
+        status: "error",
+        message: "This food code already exists in this project",
+      });
+    }
+
+    app.log.error(error);
+    return reply.code(500).send({
+      status: "error",
+      message: "Could not update food",
+    });
+  }
+});
+
+// Change food active status
+app.patch("/api/foods/:foodId/status", async (request, reply) => {
+  try {
+    const foodId = Number(request.params.foodId);
+    const { is_active } = request.body ?? {};
+
+    if (!Number.isSafeInteger(foodId) || foodId <= 0) {
+      return reply.code(400).send({
+        status: "error",
+        message: "Invalid food ID",
+      });
+    }
+
+    if (typeof is_active !== "boolean") {
+      return reply.code(400).send({
+        status: "error",
+        message: "is_active must be true or false",
+      });
+    }
+
+    const result = await pool.query(
+      `UPDATE foods
+       SET is_active = $1
+       WHERE id = $2
+       RETURNING *`,
+      [is_active, foodId]
+    );
+
+    if (result.rowCount === 0) {
+      return reply.code(404).send({
+        status: "error",
+        message: "Food not found",
+      });
+    }
+
+    return {
+      status: "success",
+      food: result.rows[0],
+    };
+  } catch (error) {
+    app.log.error(error);
+    return reply.code(500).send({
+      status: "error",
+      message: "Could not change food status",
     });
   }
 });
