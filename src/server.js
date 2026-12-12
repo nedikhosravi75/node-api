@@ -2,18 +2,22 @@
 import Fastify from "fastify";
 import pg from "pg";
 import cors from "@fastify/cors";
+
 const { Pool } = pg;
 
 const app = Fastify({ logger: true });
+
 await app.register(cors, {
   origin: true,
   methods: ["GET", "POST", "PUT", "PATCH", "OPTIONS"],
 });
+
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: false,
 });
 
+// Health check
 app.get("/health", async () => ({ status: "ok" }));
 
 app.get("/", async () => ({
@@ -21,6 +25,7 @@ app.get("/", async () => ({
   status: "running",
 }));
 
+// Database connection check
 app.get("/api/db-check", async (request, reply) => {
   try {
     const result = await pool.query("SELECT NOW() AS database_time");
@@ -31,12 +36,11 @@ app.get("/api/db-check", async (request, reply) => {
     };
   } catch (error) {
     app.log.error(error);
-    reply.code(500);
 
-    return {
+    return reply.code(500).send({
       status: "error",
       message: "Database connection failed",
-    };
+    });
   }
 });
 
@@ -62,12 +66,11 @@ app.get("/api/projects", async (request, reply) => {
     };
   } catch (error) {
     app.log.error(error);
-    reply.code(500);
 
-    return {
+    return reply.code(500).send({
       status: "error",
       message: "Could not retrieve projects",
-    };
+    });
   }
 });
 
@@ -120,6 +123,7 @@ app.get("/api/projects/:projectId/centers", async (request, reply) => {
     };
   } catch (error) {
     app.log.error(error);
+
     return reply.code(500).send({
       status: "error",
       message: "Could not retrieve project centers",
@@ -127,7 +131,7 @@ app.get("/api/projects/:projectId/centers", async (request, reply) => {
   }
 });
 
- // Create a new center
+// Create a new center
 app.post("/api/projects/:projectId/centers", async (request, reply) => {
   try {
     const projectId = Number(request.params.projectId);
@@ -192,6 +196,7 @@ app.post("/api/projects/:projectId/centers", async (request, reply) => {
     }
 
     app.log.error(error);
+
     return reply.code(500).send({
       status: "error",
       message: "Could not create center",
@@ -261,6 +266,7 @@ app.put("/api/centers/:centerId", async (request, reply) => {
     }
 
     app.log.error(error);
+
     return reply.code(500).send({
       status: "error",
       message: "Could not update center",
@@ -309,6 +315,7 @@ app.patch("/api/centers/:centerId/status", async (request, reply) => {
     };
   } catch (error) {
     app.log.error(error);
+
     return reply.code(500).send({
       status: "error",
       message: "Could not change center status",
@@ -374,6 +381,7 @@ app.get("/api/projects/:projectId/foods", async (request, reply) => {
     };
   } catch (error) {
     app.log.error(error);
+
     return reply.code(500).send({
       status: "error",
       message: "Could not retrieve project foods",
@@ -385,6 +393,7 @@ app.get("/api/projects/:projectId/foods", async (request, reply) => {
 app.post("/api/projects/:projectId/foods", async (request, reply) => {
   try {
     const projectId = Number(request.params.projectId);
+
     const {
       food_code,
       food_name,
@@ -480,6 +489,7 @@ app.post("/api/projects/:projectId/foods", async (request, reply) => {
     }
 
     app.log.error(error);
+
     return reply.code(500).send({
       status: "error",
       message: "Could not create food",
@@ -491,6 +501,8 @@ app.post("/api/projects/:projectId/foods", async (request, reply) => {
 app.put("/api/projects/:projectId/foods/:foodId", async (request, reply) => {
   try {
     const foodId = Number(request.params.foodId);
+    const projectId = Number(request.params.projectId);
+
     const {
       food_code,
       food_name,
@@ -503,6 +515,13 @@ app.put("/api/projects/:projectId/foods/:foodId", async (request, reply) => {
       return reply.code(400).send({
         status: "error",
         message: "Invalid food ID",
+      });
+    }
+
+    if (!Number.isSafeInteger(projectId) || projectId <= 0) {
+      return reply.code(400).send({
+        status: "error",
+        message: "Invalid project ID",
       });
     }
 
@@ -542,6 +561,7 @@ app.put("/api/projects/:projectId/foods/:foodId", async (request, reply) => {
        JOIN food_subcategories fs
          ON fs.category_id = fc.id
        WHERE f.id = $4
+         AND f.project_id = $7
          AND fc.id = $5
          AND fs.id = $6
          AND fc.project_id = f.project_id
@@ -555,6 +575,7 @@ app.put("/api/projects/:projectId/foods/:foodId", async (request, reply) => {
         foodId,
         categoryId,
         subcategoryId,
+        projectId,
       ]
     );
 
@@ -578,6 +599,7 @@ app.put("/api/projects/:projectId/foods/:foodId", async (request, reply) => {
     }
 
     app.log.error(error);
+
     return reply.code(500).send({
       status: "error",
       message: "Could not update food",
@@ -586,53 +608,67 @@ app.put("/api/projects/:projectId/foods/:foodId", async (request, reply) => {
 });
 
 // Change food active status
-app.patch("/api/foods/:foodId/status", async (request, reply) => {
-  try {
-    const foodId = Number(request.params.foodId);
-    const { is_active } = request.body ?? {};
+app.patch(
+  "/api/projects/:projectId/foods/:foodId/status",
+  async (request, reply) => {
+    try {
+      const foodId = Number(request.params.foodId);
+      const projectId = Number(request.params.projectId);
+      const { is_active } = request.body ?? {};
 
-    if (!Number.isSafeInteger(foodId) || foodId <= 0) {
-      return reply.code(400).send({
+      if (!Number.isSafeInteger(foodId) || foodId <= 0) {
+        return reply.code(400).send({
+          status: "error",
+          message: "Invalid food ID",
+        });
+      }
+
+      if (!Number.isSafeInteger(projectId) || projectId <= 0) {
+        return reply.code(400).send({
+          status: "error",
+          message: "Invalid project ID",
+        });
+      }
+
+      if (typeof is_active !== "boolean") {
+        return reply.code(400).send({
+          status: "error",
+          message: "is_active must be true or false",
+        });
+      }
+
+      const result = await pool.query(
+        `UPDATE foods
+         SET is_active = $1
+         WHERE id = $2
+           AND project_id = $3
+         RETURNING *`,
+        [is_active, foodId, projectId]
+      );
+
+      if (result.rowCount === 0) {
+        return reply.code(404).send({
+          status: "error",
+          message: "Food not found in this project",
+        });
+      }
+
+      return {
+        status: "success",
+        food: result.rows[0],
+      };
+    } catch (error) {
+      app.log.error(error);
+
+      return reply.code(500).send({
         status: "error",
-        message: "Invalid food ID",
+        message: "Could not change food status",
       });
     }
-
-    if (typeof is_active !== "boolean") {
-      return reply.code(400).send({
-        status: "error",
-        message: "is_active must be true or false",
-      });
-    }
-
-    const result = await pool.query(
-      `UPDATE foods
-       SET is_active = $1
-       WHERE id = $2
-       RETURNING *`,
-      [is_active, foodId]
-    );
-
-    if (result.rowCount === 0) {
-      return reply.code(404).send({
-        status: "error",
-        message: "Food not found",
-      });
-    }
-
-    return {
-      status: "success",
-      food: result.rows[0],
-    };
-  } catch (error) {
-    app.log.error(error);
-    return reply.code(500).send({
-      status: "error",
-      message: "Could not change food status",
-    });
   }
-});
+);
 
+// Start server
 const port = Number(process.env.PORT ?? 3000);
 
 app.listen({ host: "0.0.0.0", port }).catch((error) => {
@@ -640,6 +676,7 @@ app.listen({ host: "0.0.0.0", port }).catch((error) => {
   process.exit(1);
 });
 
+// Graceful shutdown
 for (const signal of ["SIGTERM", "SIGINT"]) {
   process.on(signal, async () => {
     await pool.end();
