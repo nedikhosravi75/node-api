@@ -922,6 +922,236 @@ app.post("/api/projects/:projectId/foods/bulk", async (request, reply) => {
   }
 });
 
+// ==========================================
+// Meal Plan API
+// ==========================================
+
+// دریافت برنامه غذایی یک مرکز در ماه مشخص
+app.get("/api/menu-plans", async (request, reply) => {
+  const { project_id, center_id, year, month } = request.query;
+
+  if (!project_id || !center_id || !year || !month) {
+    return reply.code(400).send({
+      status: "error",
+      message: "project_id, center_id, year and month are required",
+    });
+  }
+
+  try {
+    const planResult = await pool.query(
+      `SELECT id, project_id, center_id, plan_year, plan_month,
+              plan_title, status, created_at
+       FROM meal_plans
+       WHERE project_id = $1
+         AND center_id = $2
+         AND plan_year = $3
+         AND plan_month = $4`,
+      [project_id, center_id, year, month]
+    );
+
+    if (planResult.rows.length === 0) {
+      return {
+        status: "success",
+        plan: null,
+        items: [],
+      };
+    }
+
+    const plan = planResult.rows[0];
+
+    const itemsResult = await pool.query(
+      `SELECT mpi.id, mpi.plan_date, mpi.food_id,
+              f.food_code, f.food_name,
+              mpi.planned_portions, mpi.meal_type, mpi.description
+       FROM meal_plan_items mpi
+       JOIN foods f ON f.id = mpi.food_id
+       WHERE mpi.meal_plan_id = $1
+       ORDER BY mpi.plan_date, mpi.id`,
+      [plan.id]
+    );
+
+    return {
+      status: "success",
+      plan,
+      items: itemsResult.rows,
+    };
+  } catch (error) {
+    request.log.error(error);
+    return reply.code(500).send({
+      status: "error",
+      message: "Failed to retrieve menu plan",
+    });
+  }
+});
+
+// ذخیره برنامه غذایی
+app.put("/api/menu-plans", async (request, reply) => {
+  const {
+    project_id,
+    center_id,
+    year,
+    month,
+    title,
+    status,
+    items,
+  } = request.body || {};
+
+  if (
+    !project_id ||
+    !center_id ||
+    !Number.isInteger(Number(year)) ||
+    !Number.isInteger(Number(month)) ||
+    Number(month) < 1 ||
+    Number(month) > 12 ||
+    !Array.isArray(items)
+  ) {
+    return reply.code(400).send({
+      status: "error",
+      message: "Invalid menu plan data",
+    });
+  }
+
+  const allowedStatuses = ["draft", "finalized"];
+
+  if (!allowedStatuses.includes(status)) {
+    return reply.code(400).send({
+      status: "error",
+      message: "Invalid plan status",
+    });
+  }
+
+  const client = await pool.connect();
+
+  try {
+    await client.query("BEGIN");
+
+    // بررسی تعلق مرکز به پروژه
+    const centerResult = await client.query(
+      `SELECT id
+       FROM food_centers
+       WHERE id = $1 AND project_id = $2 AND is_active = true`,
+      [center_id, project_id]
+    );
+
+    if (centerResult.rows.length === 0) {
+      await client.query("ROLLBACK");
+      return reply.code(400).send({
+        status: "error",
+        message: "Center does not belong to this project or is inactive",
+      });
+    }
+
+    // بررسی برنامه قبلی
+    const existingResult = await client.query(
+      `SELECT id, status
+       FROM meal_plans
+       WHERE center_id = $1
+         AND plan_year = $2
+         AND plan_month = $3
+       FOR UPDATE`,
+      [center_id, year, month]
+    );
+
+    let planId;
+
+    if (existingResult.rows.length > 0) {
+      const existing = existingResult.rows[0];
+
+      if (existing.status === "finalized") {
+        await client.query("ROLLBACK");
+        return reply.code(409).send({
+          status: "error",
+          message: "Finalized plan cannot be changed",
+        });
+      }
+
+      planId = existing.id;
+
+      await client.query(
+        `UPDATE meal_plans
+         SET plan_title = $1, status = $2
+         WHERE id = $3`,
+        [title || null, status, planId]
+      );
+
+      await client.query(
+        `DELETE FROM meal_plan_items WHERE meal_plan_id = $1`,
+        [planId]
+      );
+    } else {
+      const insertResult = await client.query(
+        `INSERT INTO meal_plans
+         (project_id, center_id, plan_year, plan_month, plan_title, status)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING id`,
+        [project_id, center_id, year, month, title || null, status]
+      );
+
+      planId = insertResult.rows[0].id;
+    }
+
+    // جلوگیری از ثبت داده نامعتبر یا غذای متعلق به پروژه دیگر
+    for (const item of items) {
+      const portions = Number(item.planned_portions);
+
+      if (
+        !item.plan_date ||
+        !item.food_id ||
+        !Number.isInteger(portions) ||
+        portions < 0
+      ) {
+        throw new Error("Invalid menu plan item");
+      }
+
+      const foodResult = await client.query(
+        `SELECT id
+         FROM foods
+         WHERE id = $1
+           AND project_id = $2
+           AND is_active = true`,
+        [item.food_id, project_id]
+      );
+
+      if (foodResult.rows.length === 0) {
+        throw new Error("Food does not belong to this project or is inactive");
+      }
+
+      await client.query(
+        `INSERT INTO meal_plan_items
+         (meal_plan_id, plan_date, food_id, planned_portions, meal_type, description)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [
+          planId,
+          item.plan_date,
+          item.food_id,
+          portions,
+          item.meal_type || null,
+          item.description || null,
+        ]
+      );
+    }
+
+    await client.query("COMMIT");
+
+    return {
+      status: "success",
+      message: "Menu plan saved successfully",
+      plan_id: planId,
+      item_count: items.length,
+    };
+  } catch (error) {
+    await client.query("ROLLBACK");
+    request.log.error(error);
+
+    return reply.code(400).send({
+      status: "error",
+      message: error.message || "Failed to save menu plan",
+    });
+  } finally {
+    client.release();
+  }
+});
+
 // Start server
 const port = Number(process.env.PORT ?? 3000);
 
