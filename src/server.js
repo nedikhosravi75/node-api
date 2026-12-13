@@ -4,7 +4,6 @@ import pg from "pg";
 import cors from "@fastify/cors";
 
 const { Pool } = pg;
-
 const app = Fastify({ logger: true });
 
 await app.register(cors, {
@@ -17,7 +16,22 @@ const pool = new Pool({
   ssl: false,
 });
 
+// ==========================================
+// General helpers
+// ==========================================
+
+const parseId = (value) => {
+  const number = Number(value);
+  return Number.isSafeInteger(number) && number > 0 ? number : null;
+};
+
+const sendError = (reply, statusCode, message) =>
+  reply.code(statusCode).send({ status: "error", message });
+
+// ==========================================
 // Health check
+// ==========================================
+
 app.get("/health", async () => ({ status: "ok" }));
 
 app.get("/", async () => ({
@@ -25,35 +39,27 @@ app.get("/", async () => ({
   status: "running",
 }));
 
-// Database connection check
 app.get("/api/db-check", async (request, reply) => {
   try {
     const result = await pool.query("SELECT NOW() AS database_time");
-
     return {
       status: "connected",
       database_time: result.rows[0].database_time,
     };
   } catch (error) {
-    app.log.error(error);
-
-    return reply.code(500).send({
-      status: "error",
-      message: "Database connection failed",
-    });
+    request.log.error(error);
+    return sendError(reply, 500, "Database connection failed");
   }
 });
 
-// Get all active projects
+// ==========================================
+// Projects
+// ==========================================
+
 app.get("/api/projects", async (request, reply) => {
   try {
     const result = await pool.query(
-      `SELECT
-         id,
-         project_code,
-         project_name,
-         description,
-         is_active
+      `SELECT id, project_code, project_name, description, is_active
        FROM projects
        WHERE is_active = true
        ORDER BY id`
@@ -65,26 +71,19 @@ app.get("/api/projects", async (request, reply) => {
       projects: result.rows,
     };
   } catch (error) {
-    app.log.error(error);
-
-    return reply.code(500).send({
-      status: "error",
-      message: "Could not retrieve projects",
-    });
+    request.log.error(error);
+    return sendError(reply, 500, "Could not retrieve projects");
   }
 });
 
-// Get active food categories by project ID
+// ==========================================
+// Food categories and subcategories
+// ==========================================
+
 app.get("/api/projects/:projectId/food-categories", async (request, reply) => {
   try {
-    const projectId = Number(request.params.projectId);
-
-    if (!Number.isSafeInteger(projectId) || projectId <= 0) {
-      return reply.code(400).send({
-        status: "error",
-        message: "Invalid project ID",
-      });
-    }
+    const projectId = parseId(request.params.projectId);
+    if (!projectId) return sendError(reply, 400, "Invalid project ID");
 
     const projectResult = await pool.query(
       `SELECT id, project_code, project_name
@@ -93,24 +92,15 @@ app.get("/api/projects/:projectId/food-categories", async (request, reply) => {
       [projectId]
     );
 
-    if (projectResult.rowCount === 0) {
-      return reply.code(404).send({
-        status: "error",
-        message: "Project not found",
-      });
+    if (!projectResult.rowCount) {
+      return sendError(reply, 404, "Project not found");
     }
 
     const result = await pool.query(
-      `SELECT
-         id,
-         project_id,
-         category_code,
-         category_name,
-         description,
-         is_active
+      `SELECT id, project_id, category_code, category_name,
+              description, is_active
        FROM food_categories
-       WHERE project_id = $1
-         AND is_active = true
+       WHERE project_id = $1 AND is_active = true
        ORDER BY category_code`,
       [projectId]
     );
@@ -122,33 +112,18 @@ app.get("/api/projects/:projectId/food-categories", async (request, reply) => {
       categories: result.rows,
     };
   } catch (error) {
-    app.log.error(error);
-
-    return reply.code(500).send({
-      status: "error",
-      message: "Could not retrieve food categories",
-    });
+    request.log.error(error);
+    return sendError(reply, 500, "Could not retrieve food categories");
   }
 });
 
-// Get active subcategories by category ID
 app.get("/api/categories/:categoryId/subcategories", async (request, reply) => {
   try {
-    const categoryId = Number(request.params.categoryId);
-
-    if (!Number.isSafeInteger(categoryId) || categoryId <= 0) {
-      return reply.code(400).send({
-        status: "error",
-        message: "Invalid category ID",
-      });
-    }
+    const categoryId = parseId(request.params.categoryId);
+    if (!categoryId) return sendError(reply, 400, "Invalid category ID");
 
     const categoryResult = await pool.query(
-      `SELECT
-         fc.id,
-         fc.project_id,
-         fc.category_code,
-         fc.category_name
+      `SELECT fc.id, fc.project_id, fc.category_code, fc.category_name
        FROM food_categories fc
        JOIN projects p ON p.id = fc.project_id
        WHERE fc.id = $1
@@ -157,23 +132,14 @@ app.get("/api/categories/:categoryId/subcategories", async (request, reply) => {
       [categoryId]
     );
 
-    if (categoryResult.rowCount === 0) {
-      return reply.code(404).send({
-        status: "error",
-        message: "Category not found",
-      });
+    if (!categoryResult.rowCount) {
+      return sendError(reply, 404, "Category not found");
     }
 
     const result = await pool.query(
-      `SELECT
-         id,
-         category_id,
-         subcategory_name,
-         description,
-         is_active
+      `SELECT id, category_id, subcategory_name, description, is_active
        FROM food_subcategories
-       WHERE category_id = $1
-         AND is_active = true
+       WHERE category_id = $1 AND is_active = true
        ORDER BY subcategory_name`,
       [categoryId]
     );
@@ -185,25 +151,19 @@ app.get("/api/categories/:categoryId/subcategories", async (request, reply) => {
       subcategories: result.rows,
     };
   } catch (error) {
-    app.log.error(error);
-
-    return reply.code(500).send({
-      status: "error",
-      message: "Could not retrieve food subcategories",
-    });
+    request.log.error(error);
+    return sendError(reply, 500, "Could not retrieve food subcategories");
   }
 });
-// Get centers by project ID
+
+// ==========================================
+// Centers
+// ==========================================
+
 app.get("/api/projects/:projectId/centers", async (request, reply) => {
   try {
-    const projectId = Number(request.params.projectId);
-
-    if (!Number.isSafeInteger(projectId) || projectId <= 0) {
-      return reply.code(400).send({
-        status: "error",
-        message: "Invalid project ID",
-      });
-    }
+    const projectId = parseId(request.params.projectId);
+    if (!projectId) return sendError(reply, 400, "Invalid project ID");
 
     const projectResult = await pool.query(
       `SELECT id, project_code, project_name
@@ -212,22 +172,13 @@ app.get("/api/projects/:projectId/centers", async (request, reply) => {
       [projectId]
     );
 
-    if (projectResult.rowCount === 0) {
-      return reply.code(404).send({
-        status: "error",
-        message: "Project not found",
-      });
+    if (!projectResult.rowCount) {
+      return sendError(reply, 404, "Project not found");
     }
 
     const result = await pool.query(
-      `SELECT
-         id,
-         project_id,
-         center_code,
-         center_name,
-         address,
-         is_active,
-         created_at
+      `SELECT id, project_id, center_code, center_name,
+              address, is_active, created_at
        FROM food_centers
        WHERE project_id = $1
        ORDER BY center_code`,
@@ -241,38 +192,23 @@ app.get("/api/projects/:projectId/centers", async (request, reply) => {
       centers: result.rows,
     };
   } catch (error) {
-    app.log.error(error);
-
-    return reply.code(500).send({
-      status: "error",
-      message: "Could not retrieve project centers",
-    });
+    request.log.error(error);
+    return sendError(reply, 500, "Could not retrieve project centers");
   }
 });
 
-// Create a new center
 app.post("/api/projects/:projectId/centers", async (request, reply) => {
   try {
-    const projectId = Number(request.params.projectId);
+    const projectId = parseId(request.params.projectId);
     const { center_code, center_name, address } = request.body ?? {};
 
-    if (!Number.isSafeInteger(projectId) || projectId <= 0) {
-      return reply.code(400).send({
-        status: "error",
-        message: "Invalid project ID",
-      });
-    }
+    if (!projectId) return sendError(reply, 400, "Invalid project ID");
 
     if (
-      typeof center_code !== "string" ||
-      !center_code.trim() ||
-      typeof center_name !== "string" ||
-      !center_name.trim()
+      typeof center_code !== "string" || !center_code.trim() ||
+      typeof center_name !== "string" || !center_name.trim()
     ) {
-      return reply.code(400).send({
-        status: "error",
-        message: "Center code and name are required",
-      });
+      return sendError(reply, 400, "Center code and name are required");
     }
 
     const project = await pool.query(
@@ -280,12 +216,7 @@ app.post("/api/projects/:projectId/centers", async (request, reply) => {
       [projectId]
     );
 
-    if (project.rowCount === 0) {
-      return reply.code(404).send({
-        status: "error",
-        message: "Project not found",
-      });
-    }
+    if (!project.rowCount) return sendError(reply, 404, "Project not found");
 
     const result = await pool.query(
       `INSERT INTO food_centers
@@ -296,9 +227,7 @@ app.post("/api/projects/:projectId/centers", async (request, reply) => {
         projectId,
         center_code.trim(),
         center_name.trim(),
-        typeof address === "string" && address.trim()
-          ? address.trim()
-          : null,
+        typeof address === "string" && address.trim() ? address.trim() : null,
       ]
     );
 
@@ -308,109 +237,60 @@ app.post("/api/projects/:projectId/centers", async (request, reply) => {
     });
   } catch (error) {
     if (error.code === "23505") {
-      return reply.code(409).send({
-        status: "error",
-        message: "This center code already exists in this project",
-      });
+      return sendError(reply, 409, "This center code already exists in this project");
     }
-
-    app.log.error(error);
-
-    return reply.code(500).send({
-      status: "error",
-      message: "Could not create center",
-    });
+    request.log.error(error);
+    return sendError(reply, 500, "Could not create center");
   }
 });
 
-// Update an existing center
 app.put("/api/centers/:centerId", async (request, reply) => {
   try {
-    const centerId = Number(request.params.centerId);
+    const centerId = parseId(request.params.centerId);
     const { center_code, center_name, address } = request.body ?? {};
 
-    if (!Number.isSafeInteger(centerId) || centerId <= 0) {
-      return reply.code(400).send({
-        status: "error",
-        message: "Invalid center ID",
-      });
-    }
+    if (!centerId) return sendError(reply, 400, "Invalid center ID");
 
     if (
-      typeof center_code !== "string" ||
-      !center_code.trim() ||
-      typeof center_name !== "string" ||
-      !center_name.trim()
+      typeof center_code !== "string" || !center_code.trim() ||
+      typeof center_name !== "string" || !center_name.trim()
     ) {
-      return reply.code(400).send({
-        status: "error",
-        message: "Center code and name are required",
-      });
+      return sendError(reply, 400, "Center code and name are required");
     }
 
     const result = await pool.query(
       `UPDATE food_centers
-       SET center_code = $1,
-           center_name = $2,
-           address = $3
+       SET center_code = $1, center_name = $2, address = $3
        WHERE id = $4
        RETURNING *`,
       [
         center_code.trim(),
         center_name.trim(),
-        typeof address === "string" && address.trim()
-          ? address.trim()
-          : null,
+        typeof address === "string" && address.trim() ? address.trim() : null,
         centerId,
       ]
     );
 
-    if (result.rowCount === 0) {
-      return reply.code(404).send({
-        status: "error",
-        message: "Center not found",
-      });
-    }
+    if (!result.rowCount) return sendError(reply, 404, "Center not found");
 
-    return {
-      status: "success",
-      center: result.rows[0],
-    };
+    return { status: "success", center: result.rows[0] };
   } catch (error) {
     if (error.code === "23505") {
-      return reply.code(409).send({
-        status: "error",
-        message: "This center code already exists in this project",
-      });
+      return sendError(reply, 409, "This center code already exists in this project");
     }
-
-    app.log.error(error);
-
-    return reply.code(500).send({
-      status: "error",
-      message: "Could not update center",
-    });
+    request.log.error(error);
+    return sendError(reply, 500, "Could not update center");
   }
 });
 
-// Change center active status
 app.patch("/api/centers/:centerId/status", async (request, reply) => {
   try {
-    const centerId = Number(request.params.centerId);
+    const centerId = parseId(request.params.centerId);
     const { is_active } = request.body ?? {};
 
-    if (!Number.isSafeInteger(centerId) || centerId <= 0) {
-      return reply.code(400).send({
-        status: "error",
-        message: "Invalid center ID",
-      });
-    }
-
+    if (!centerId) return sendError(reply, 400, "Invalid center ID");
     if (typeof is_active !== "boolean") {
-      return reply.code(400).send({
-        status: "error",
-        message: "is_active must be true or false",
-      });
+      return sendError(reply, 400, "is_active must be true or false");
     }
 
     const result = await pool.query(
@@ -421,38 +301,23 @@ app.patch("/api/centers/:centerId/status", async (request, reply) => {
       [is_active, centerId]
     );
 
-    if (result.rowCount === 0) {
-      return reply.code(404).send({
-        status: "error",
-        message: "Center not found",
-      });
-    }
+    if (!result.rowCount) return sendError(reply, 404, "Center not found");
 
-    return {
-      status: "success",
-      center: result.rows[0],
-    };
+    return { status: "success", center: result.rows[0] };
   } catch (error) {
-    app.log.error(error);
-
-    return reply.code(500).send({
-      status: "error",
-      message: "Could not change center status",
-    });
+    request.log.error(error);
+    return sendError(reply, 500, "Could not change center status");
   }
 });
 
-// Get foods by project ID
+// ==========================================
+// Foods
+// ==========================================
+
 app.get("/api/projects/:projectId/foods", async (request, reply) => {
   try {
-    const projectId = Number(request.params.projectId);
-
-    if (!Number.isSafeInteger(projectId) || projectId <= 0) {
-      return reply.code(400).send({
-        status: "error",
-        message: "Invalid project ID",
-      });
-    }
+    const projectId = parseId(request.params.projectId);
+    if (!projectId) return sendError(reply, 400, "Invalid project ID");
 
     const projectResult = await pool.query(
       `SELECT id, project_code, project_name
@@ -461,32 +326,19 @@ app.get("/api/projects/:projectId/foods", async (request, reply) => {
       [projectId]
     );
 
-    if (projectResult.rowCount === 0) {
-      return reply.code(404).send({
-        status: "error",
-        message: "Project not found",
-      });
-    }
+    if (!projectResult.rowCount) return sendError(reply, 404, "Project not found");
 
     const result = await pool.query(
       `SELECT
-         f.id,
-         f.project_id,
-         f.food_code,
-         f.food_name,
-         f.description,
-         f.is_active,
-         fc.id AS category_id,
-         fc.category_name,
-         fs.id AS subcategory_id,
-         fs.subcategory_name
+         f.id, f.project_id, f.food_code, f.food_name,
+         f.description, f.is_active,
+         fc.id AS category_id, fc.category_name,
+         fs.id AS subcategory_id, fs.subcategory_name
        FROM foods f
        JOIN food_categories fc
-         ON fc.id = f.category_id
-        AND fc.project_id = f.project_id
+         ON fc.id = f.category_id AND fc.project_id = f.project_id
        JOIN food_subcategories fs
-         ON fs.id = f.subcategory_id
-        AND fs.category_id = fc.id
+         ON fs.id = f.subcategory_id AND fs.category_id = fc.id
        WHERE f.project_id = $1
        ORDER BY f.food_code`,
       [projectId]
@@ -499,58 +351,32 @@ app.get("/api/projects/:projectId/foods", async (request, reply) => {
       foods: result.rows,
     };
   } catch (error) {
-    app.log.error(error);
-
-    return reply.code(500).send({
-      status: "error",
-      message: "Could not retrieve project foods",
-    });
+    request.log.error(error);
+    return sendError(reply, 500, "Could not retrieve project foods");
   }
 });
 
-// Create a new food
 app.post("/api/projects/:projectId/foods", async (request, reply) => {
   try {
-    const projectId = Number(request.params.projectId);
-
+    const projectId = parseId(request.params.projectId);
     const {
-      food_code,
-      food_name,
-      description,
-      category_id,
-      subcategory_id,
+      food_code, food_name, description, category_id, subcategory_id,
     } = request.body ?? {};
 
-    if (!Number.isSafeInteger(projectId) || projectId <= 0) {
-      return reply.code(400).send({
-        status: "error",
-        message: "Invalid project ID",
-      });
-    }
+    if (!projectId) return sendError(reply, 400, "Invalid project ID");
 
     if (
-      typeof food_code !== "string" ||
-      !food_code.trim() ||
-      typeof food_name !== "string" ||
-      !food_name.trim()
+      typeof food_code !== "string" || !food_code.trim() ||
+      typeof food_name !== "string" || !food_name.trim()
     ) {
-      return reply.code(400).send({
-        status: "error",
-        message: "Food code and name are required",
-      });
+      return sendError(reply, 400, "Food code and name are required");
     }
 
-    const categoryId = Number(category_id);
-    const subcategoryId = Number(subcategory_id);
+    const categoryId = parseId(category_id);
+    const subcategoryId = parseId(subcategory_id);
 
-    if (
-      !Number.isSafeInteger(categoryId) || categoryId <= 0 ||
-      !Number.isSafeInteger(subcategoryId) || subcategoryId <= 0
-    ) {
-      return reply.code(400).send({
-        status: "error",
-        message: "Valid category and subcategory are required",
-      });
+    if (!categoryId || !subcategoryId) {
+      return sendError(reply, 400, "Valid category and subcategory are required");
     }
 
     const project = await pool.query(
@@ -558,115 +384,61 @@ app.post("/api/projects/:projectId/foods", async (request, reply) => {
       [projectId]
     );
 
-    if (project.rowCount === 0) {
-      return reply.code(404).send({
-        status: "error",
-        message: "Project not found",
-      });
-    }
+    if (!project.rowCount) return sendError(reply, 404, "Project not found");
 
     const result = await pool.query(
       `INSERT INTO foods
        (project_id, food_code, food_name, description, category_id, subcategory_id, is_active)
        SELECT $1, $2, $3, $4, fc.id, fs.id, true
        FROM food_categories fc
-       JOIN food_subcategories fs
-         ON fs.category_id = fc.id
+       JOIN food_subcategories fs ON fs.category_id = fc.id
        WHERE fc.id = $5
          AND fc.project_id = $1
          AND fs.id = $6
        RETURNING *`,
       [
-        projectId,
-        food_code.trim(),
-        food_name.trim(),
-        typeof description === "string" && description.trim()
-          ? description.trim()
-          : null,
-        categoryId,
-        subcategoryId,
+        projectId, food_code.trim(), food_name.trim(),
+        typeof description === "string" && description.trim() ? description.trim() : null,
+        categoryId, subcategoryId,
       ]
     );
 
-    if (result.rowCount === 0) {
-      return reply.code(400).send({
-        status: "error",
-        message: "Category or subcategory does not belong to this project",
-      });
+    if (!result.rowCount) {
+      return sendError(reply, 400, "Category or subcategory does not belong to this project");
     }
 
-    return reply.code(201).send({
-      status: "success",
-      food: result.rows[0],
-    });
+    return reply.code(201).send({ status: "success", food: result.rows[0] });
   } catch (error) {
     if (error.code === "23505") {
-      return reply.code(409).send({
-        status: "error",
-        message: "This food code already exists in this project",
-      });
+      return sendError(reply, 409, "This food code already exists in this project");
     }
-
-    app.log.error(error);
-
-    return reply.code(500).send({
-      status: "error",
-      message: "Could not create food",
-    });
+    request.log.error(error);
+    return sendError(reply, 500, "Could not create food");
   }
 });
 
-// Update an existing food
 app.put("/api/projects/:projectId/foods/:foodId", async (request, reply) => {
   try {
-    const foodId = Number(request.params.foodId);
-    const projectId = Number(request.params.projectId);
-
+    const projectId = parseId(request.params.projectId);
+    const foodId = parseId(request.params.foodId);
     const {
-      food_code,
-      food_name,
-      description,
-      category_id,
-      subcategory_id,
+      food_code, food_name, description, category_id, subcategory_id,
     } = request.body ?? {};
 
-    if (!Number.isSafeInteger(foodId) || foodId <= 0) {
-      return reply.code(400).send({
-        status: "error",
-        message: "Invalid food ID",
-      });
-    }
-
-    if (!Number.isSafeInteger(projectId) || projectId <= 0) {
-      return reply.code(400).send({
-        status: "error",
-        message: "Invalid project ID",
-      });
-    }
+    if (!projectId || !foodId) return sendError(reply, 400, "Invalid project or food ID");
 
     if (
-      typeof food_code !== "string" ||
-      !food_code.trim() ||
-      typeof food_name !== "string" ||
-      !food_name.trim()
+      typeof food_code !== "string" || !food_code.trim() ||
+      typeof food_name !== "string" || !food_name.trim()
     ) {
-      return reply.code(400).send({
-        status: "error",
-        message: "Food code and name are required",
-      });
+      return sendError(reply, 400, "Food code and name are required");
     }
 
-    const categoryId = Number(category_id);
-    const subcategoryId = Number(subcategory_id);
+    const categoryId = parseId(category_id);
+    const subcategoryId = parseId(subcategory_id);
 
-    if (
-      !Number.isSafeInteger(categoryId) || categoryId <= 0 ||
-      !Number.isSafeInteger(subcategoryId) || subcategoryId <= 0
-    ) {
-      return reply.code(400).send({
-        status: "error",
-        message: "Valid category and subcategory are required",
-      });
+    if (!categoryId || !subcategoryId) {
+      return sendError(reply, 400, "Valid category and subcategory are required");
     }
 
     const result = await pool.query(
@@ -677,8 +449,7 @@ app.put("/api/projects/:projectId/foods/:foodId", async (request, reply) => {
            category_id = fc.id,
            subcategory_id = fs.id
        FROM food_categories fc
-       JOIN food_subcategories fs
-         ON fs.category_id = fc.id
+       JOIN food_subcategories fs ON fs.category_id = fc.id
        WHERE f.id = $4
          AND f.project_id = $7
          AND fc.id = $5
@@ -686,127 +457,69 @@ app.put("/api/projects/:projectId/foods/:foodId", async (request, reply) => {
          AND fc.project_id = f.project_id
        RETURNING f.*`,
       [
-        food_code.trim(),
-        food_name.trim(),
-        typeof description === "string" && description.trim()
-          ? description.trim()
-          : null,
-        foodId,
-        categoryId,
-        subcategoryId,
-        projectId,
+        food_code.trim(), food_name.trim(),
+        typeof description === "string" && description.trim() ? description.trim() : null,
+        foodId, categoryId, subcategoryId, projectId,
       ]
     );
 
-    if (result.rowCount === 0) {
-      return reply.code(404).send({
-        status: "error",
-        message: "Food not found or category is invalid",
-      });
+    if (!result.rowCount) {
+      return sendError(reply, 404, "Food not found or category is invalid");
     }
 
-    return {
-      status: "success",
-      food: result.rows[0],
-    };
+    return { status: "success", food: result.rows[0] };
   } catch (error) {
     if (error.code === "23505") {
-      return reply.code(409).send({
-        status: "error",
-        message: "This food code already exists in this project",
-      });
+      return sendError(reply, 409, "This food code already exists in this project");
     }
-
-    app.log.error(error);
-
-    return reply.code(500).send({
-      status: "error",
-      message: "Could not update food",
-    });
+    request.log.error(error);
+    return sendError(reply, 500, "Could not update food");
   }
 });
 
-// Change food active status
-app.patch(
-  "/api/projects/:projectId/foods/:foodId/status",
-  async (request, reply) => {
-    try {
-      const foodId = Number(request.params.foodId);
-      const projectId = Number(request.params.projectId);
-      const { is_active } = request.body ?? {};
+app.patch("/api/projects/:projectId/foods/:foodId/status", async (request, reply) => {
+  try {
+    const projectId = parseId(request.params.projectId);
+    const foodId = parseId(request.params.foodId);
+    const { is_active } = request.body ?? {};
 
-      if (!Number.isSafeInteger(foodId) || foodId <= 0) {
-        return reply.code(400).send({
-          status: "error",
-          message: "Invalid food ID",
-        });
-      }
-
-      if (!Number.isSafeInteger(projectId) || projectId <= 0) {
-        return reply.code(400).send({
-          status: "error",
-          message: "Invalid project ID",
-        });
-      }
-
-      if (typeof is_active !== "boolean") {
-        return reply.code(400).send({
-          status: "error",
-          message: "is_active must be true or false",
-        });
-      }
-
-      const result = await pool.query(
-        `UPDATE foods
-         SET is_active = $1
-         WHERE id = $2
-           AND project_id = $3
-         RETURNING *`,
-        [is_active, foodId, projectId]
-      );
-
-      if (result.rowCount === 0) {
-        return reply.code(404).send({
-          status: "error",
-          message: "Food not found in this project",
-        });
-      }
-
-      return {
-        status: "success",
-        food: result.rows[0],
-      };
-    } catch (error) {
-      app.log.error(error);
-
-      return reply.code(500).send({
-        status: "error",
-        message: "Could not change food status",
-      });
+    if (!projectId || !foodId) return sendError(reply, 400, "Invalid project or food ID");
+    if (typeof is_active !== "boolean") {
+      return sendError(reply, 400, "is_active must be true or false");
     }
-  }
-);
 
-// Bulk import and update foods
+    const result = await pool.query(
+      `UPDATE foods
+       SET is_active = $1
+       WHERE id = $2 AND project_id = $3
+       RETURNING *`,
+      [is_active, foodId, projectId]
+    );
+
+    if (!result.rowCount) return sendError(reply, 404, "Food not found in this project");
+
+    return { status: "success", food: result.rows[0] };
+  } catch (error) {
+    request.log.error(error);
+    return sendError(reply, 500, "Could not change food status");
+  }
+});
+
+// ==========================================
+// Bulk food import
+// ==========================================
+
 app.post("/api/projects/:projectId/foods/bulk", async (request, reply) => {
   const client = await pool.connect();
 
   try {
-    const projectId = Number(request.params.projectId);
+    const projectId = parseId(request.params.projectId);
     const { foods } = request.body ?? {};
 
-    if (!Number.isSafeInteger(projectId) || projectId <= 0) {
-      return reply.code(400).send({
-        status: "error",
-        message: "Invalid project ID",
-      });
-    }
+    if (!projectId) return sendError(reply, 400, "Invalid project ID");
 
     if (!Array.isArray(foods) || foods.length === 0 || foods.length > 2000) {
-      return reply.code(400).send({
-        status: "error",
-        message: "Foods must be a non-empty array with at most 2000 items",
-      });
+      return sendError(reply, 400, "Foods must be a non-empty array with at most 2000 items");
     }
 
     const project = await client.query(
@@ -814,12 +527,7 @@ app.post("/api/projects/:projectId/foods/bulk", async (request, reply) => {
       [projectId]
     );
 
-    if (project.rowCount === 0) {
-      return reply.code(404).send({
-        status: "error",
-        message: "Project not found",
-      });
-    }
+    if (!project.rowCount) return sendError(reply, 404, "Project not found");
 
     await client.query("BEGIN");
 
@@ -833,7 +541,7 @@ app.post("/api/projects/:projectId/foods/bulk", async (request, reply) => {
     const subcategoryResult = await client.query(
       `SELECT id, category_id, subcategory_name
        FROM food_subcategories
-       WHERE is_active = true`,
+       WHERE is_active = true`
     );
 
     const categoryMap = new Map(
@@ -861,17 +569,11 @@ app.post("/api/projects/:projectId/foods/bulk", async (request, reply) => {
         throw new Error("Every food requires code, name and group");
       }
 
-      if (seen.has(code)) {
-        throw new Error(`Duplicate food code in uploaded file: ${code}`);
-      }
-
+      if (seen.has(code)) throw new Error(`Duplicate food code: ${code}`);
       seen.add(code);
 
       const categoryId = categoryMap.get(group);
-
-      if (!categoryId) {
-        throw new Error(`Category not found or inactive: ${group}`);
-      }
+      if (!categoryId) throw new Error(`Category not found or inactive: ${group}`);
 
       const subcategoryId = subgroup
         ? subcategoryMap.get(`${categoryId}:${subgroup}`)
@@ -894,79 +596,204 @@ app.post("/api/projects/:projectId/foods/bulk", async (request, reply) => {
         [projectId, code, name, categoryId, subcategoryId]
       );
 
-      if (result.rows[0].was_inserted) {
-        inserted++;
-      } else {
-        updated++;
-      }
+      if (result.rows[0].was_inserted) inserted++;
+      else updated++;
     }
 
     await client.query("COMMIT");
 
-    return {
-      status: "success",
-      inserted,
-      updated,
-      total: inserted + updated,
-    };
+    return { status: "success", inserted, updated, total: inserted + updated };
   } catch (error) {
     await client.query("ROLLBACK");
-    app.log.error(error);
-
-    return reply.code(400).send({
-      status: "error",
-      message: error.message || "Bulk import failed",
-    });
+    request.log.error(error);
+    return sendError(reply, 400, error.message || "Bulk import failed");
   } finally {
     client.release();
   }
 });
 
 // ==========================================
-// Meal Plan API
+// Meal Plan helpers
 // ==========================================
 
-// دریافت برنامه غذایی یک مرکز در ماه مشخص
-app.get("/api/menu-plans", async (request, reply) => {
-  const { project_id, center_id, year, month } = request.query;
+const mealPlanIsValidDate = (value) =>
+  typeof value === "string" &&
+  /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+  !Number.isNaN(Date.parse(`${value}T00:00:00Z`)) &&
+  new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
 
-  if (!project_id || !center_id || !year || !month) {
-    return reply.code(400).send({
-      status: "error",
-      message: "project_id, center_id, year and month are required",
-    });
+const mealPlanGetJalaliParts = (dateString) => {
+  const date = new Date(`${dateString}T12:00:00Z`);
+  const parts = new Intl.DateTimeFormat("en-US-u-ca-persian", {
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+    timeZone: "UTC",
+  }).formatToParts(date);
+
+  const get = (type) => Number(parts.find((part) => part.type === type)?.value);
+
+  return {
+    year: get("year"),
+    month: get("month"),
+    day: get("day"),
+  };
+};
+
+const mealPlanValidateItems = (items, year, month) => {
+  if (!Array.isArray(items)) throw new Error("Items must be an array");
+
+  const seenSlots = new Set();
+
+  for (const item of items) {
+    if (!item || typeof item !== "object") {
+      throw new Error("Invalid menu plan item");
+    }
+
+    if (!parseId(item.food_id)) throw new Error("A valid food_id is required");
+
+    const slotNo = Number(item.slot_no);
+    const portions = Number(item.planned_portions);
+
+    if (![1, 2].includes(slotNo)) throw new Error("slot_no must be 1 or 2");
+
+    if (!Number.isSafeInteger(portions) || portions < 0) {
+      throw new Error("Invalid planned portions");
+    }
+
+    if (!mealPlanIsValidDate(item.plan_date)) {
+      throw new Error("Invalid plan_date. Use YYYY-MM-DD");
+    }
+
+    const jalali = mealPlanGetJalaliParts(item.plan_date);
+
+    if (jalali.year !== Number(year) || jalali.month !== Number(month)) {
+      throw new Error("An item date does not belong to the selected Jalali month");
+    }
+
+    const allowedMealTypes = slotNo === 1
+      ? ["lunch"]
+      : ["lunch_type_2", "dinner"];
+
+    if (!allowedMealTypes.includes(item.meal_type)) {
+      throw new Error("Invalid meal_type for the selected slot");
+    }
+
+    const key = `${item.plan_date}:${slotNo}`;
+    if (seenSlots.has(key)) throw new Error("Duplicate date and slot in menu plan");
+    seenSlots.add(key);
+  }
+};
+
+const mealPlanReplaceItems = async (client, planId, projectId, items) => {
+  await client.query(
+    "DELETE FROM meal_plan_items WHERE meal_plan_id = $1",
+    [planId]
+  );
+
+  for (const item of items) {
+    const foodResult = await client.query(
+      `SELECT id
+       FROM foods
+       WHERE id = $1
+         AND project_id = $2
+         AND is_active = true`,
+      [item.food_id, projectId]
+    );
+
+    if (!foodResult.rowCount) {
+      throw new Error(`Food ${item.food_id} does not belong to this project or is inactive`);
+    }
+
+    await client.query(
+      `INSERT INTO meal_plan_items
+       (meal_plan_id, plan_date, food_id, planned_portions,
+        meal_type, description, slot_no)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [
+        planId,
+        item.plan_date,
+        item.food_id,
+        Number(item.planned_portions),
+        item.meal_type,
+        item.description || null,
+        Number(item.slot_no),
+      ]
+    );
+  }
+};
+
+// ==========================================
+// Get menu plan
+// ==========================================
+
+app.get("/api/menu-plans", async (request, reply) => {
+  const projectId = parseId(request.query.project_id);
+  const centerId = parseId(request.query.center_id);
+  const year = Number(request.query.year);
+  const month = Number(request.query.month);
+
+  if (
+    !projectId || !centerId ||
+    !Number.isSafeInteger(year) || year <= 0 ||
+    !Number.isInteger(month) || month < 1 || month > 12
+  ) {
+    return sendError(reply, 400, "Invalid project_id, center_id, year or month");
   }
 
   try {
     const planResult = await pool.query(
-      `SELECT id, project_id, center_id, plan_year, plan_month,
-              plan_title, status, created_at
+      `SELECT *
        FROM meal_plans
        WHERE project_id = $1
          AND center_id = $2
          AND plan_year = $3
          AND plan_month = $4`,
-      [project_id, center_id, year, month]
+      [projectId, centerId, year, month]
     );
 
-    if (planResult.rows.length === 0) {
+    if (!planResult.rowCount) {
       return {
         status: "success",
         plan: null,
         items: [],
+        correction: null,
+        revisions: [],
       };
     }
 
     const plan = planResult.rows[0];
 
     const itemsResult = await pool.query(
-      `SELECT mpi.id, mpi.plan_date, mpi.food_id,
-              f.food_code, f.food_name,
-              mpi.planned_portions, mpi.meal_type, mpi.description
+      `SELECT
+         mpi.id, mpi.plan_date, mpi.food_id,
+         f.food_code, f.food_name,
+         mpi.planned_portions, mpi.meal_type,
+         mpi.description, mpi.slot_no
        FROM meal_plan_items mpi
        JOIN foods f ON f.id = mpi.food_id
        WHERE mpi.meal_plan_id = $1
-       ORDER BY mpi.plan_date, mpi.id`,
+       ORDER BY mpi.plan_date, mpi.slot_no`,
+      [plan.id]
+    );
+
+    const correctionResult = await pool.query(
+      `SELECT *
+       FROM meal_plan_correction_requests
+       WHERE meal_plan_id = $1
+       ORDER BY requested_at DESC
+       LIMIT 1`,
+      [plan.id]
+    );
+
+    const revisionsResult = await pool.query(
+      `SELECT id, revision_no, plan_version,
+              correction_request_id, reason,
+              requested_by, approved_by,
+              finalized_by, created_at
+       FROM meal_plan_revisions
+       WHERE meal_plan_id = $1
+       ORDER BY revision_no DESC`,
       [plan.id]
     );
 
@@ -974,17 +801,19 @@ app.get("/api/menu-plans", async (request, reply) => {
       status: "success",
       plan,
       items: itemsResult.rows,
+      correction: correctionResult.rows[0] || null,
+      revisions: revisionsResult.rows,
     };
   } catch (error) {
     request.log.error(error);
-    return reply.code(500).send({
-      status: "error",
-      message: "Failed to retrieve menu plan",
-    });
+    return sendError(reply, 500, "Failed to retrieve menu plan");
   }
 });
 
-// ذخیره برنامه غذایی
+// ==========================================
+// Save menu plan draft / approved correction
+// ==========================================
+
 app.put("/api/menu-plans", async (request, reply) => {
   const {
     project_id,
@@ -992,32 +821,29 @@ app.put("/api/menu-plans", async (request, reply) => {
     year,
     month,
     title,
-    status,
     items,
+    expected_version,
+    correction_request_id,
   } = request.body || {};
 
+  const projectId = parseId(project_id);
+  const centerId = parseId(center_id);
+  const jalaliYear = Number(year);
+  const jalaliMonth = Number(month);
+
   if (
-    !project_id ||
-    !center_id ||
-    !Number.isInteger(Number(year)) ||
-    !Number.isInteger(Number(month)) ||
-    Number(month) < 1 ||
-    Number(month) > 12 ||
+    !projectId || !centerId ||
+    !Number.isSafeInteger(jalaliYear) || jalaliYear <= 0 ||
+    !Number.isInteger(jalaliMonth) || jalaliMonth < 1 || jalaliMonth > 12 ||
     !Array.isArray(items)
   ) {
-    return reply.code(400).send({
-      status: "error",
-      message: "Invalid menu plan data",
-    });
+    return sendError(reply, 400, "Invalid menu plan data");
   }
 
-  const allowedStatuses = ["draft", "finalized"];
-
-  if (!allowedStatuses.includes(status)) {
-    return reply.code(400).send({
-      status: "error",
-      message: "Invalid plan status",
-    });
+  try {
+    mealPlanValidateItems(items, jalaliYear, jalaliMonth);
+  } catch (error) {
+    return sendError(reply, 400, error.message);
   }
 
   const client = await pool.connect();
@@ -1025,111 +851,105 @@ app.put("/api/menu-plans", async (request, reply) => {
   try {
     await client.query("BEGIN");
 
-    // بررسی تعلق مرکز به پروژه
     const centerResult = await client.query(
       `SELECT id
        FROM food_centers
-       WHERE id = $1 AND project_id = $2 AND is_active = true`,
-      [center_id, project_id]
+       WHERE id = $1
+         AND project_id = $2
+         AND is_active = true`,
+      [centerId, projectId]
     );
 
-    if (centerResult.rows.length === 0) {
-      await client.query("ROLLBACK");
-      return reply.code(400).send({
-        status: "error",
-        message: "Center does not belong to this project or is inactive",
-      });
+    if (!centerResult.rowCount) {
+      throw new Error("Center does not belong to this project or is inactive");
     }
 
-    // بررسی برنامه قبلی
     const existingResult = await client.query(
-      `SELECT id, status
+      `SELECT *
        FROM meal_plans
        WHERE center_id = $1
          AND plan_year = $2
          AND plan_month = $3
        FOR UPDATE`,
-      [center_id, year, month]
+      [centerId, jalaliYear, jalaliMonth]
     );
 
     let planId;
+    let newVersion;
 
-    if (existingResult.rows.length > 0) {
-      const existing = existingResult.rows[0];
-
-      if (existing.status === "finalized") {
-        await client.query("ROLLBACK");
-        return reply.code(409).send({
-          status: "error",
-          message: "Finalized plan cannot be changed",
-        });
+    if (!existingResult.rowCount) {
+      if (correction_request_id || expected_version !== undefined && Number(expected_version) !== 0) {
+        throw new Error("The requested plan does not exist");
       }
 
-      planId = existing.id;
-
-      await client.query(
-        `UPDATE meal_plans
-         SET plan_title = $1, status = $2
-         WHERE id = $3`,
-        [title || null, status, planId]
-      );
-
-      await client.query(
-        `DELETE FROM meal_plan_items WHERE meal_plan_id = $1`,
-        [planId]
-      );
-    } else {
       const insertResult = await client.query(
         `INSERT INTO meal_plans
-         (project_id, center_id, plan_year, plan_month, plan_title, status)
-         VALUES ($1, $2, $3, $4, $5, $6)
-         RETURNING id`,
-        [project_id, center_id, year, month, title || null, status]
+         (project_id, center_id, plan_year, plan_month, plan_title, status, version)
+         VALUES ($1, $2, $3, $4, $5, 'draft', 1)
+         RETURNING id, version`,
+        [
+          projectId,
+          centerId,
+          jalaliYear,
+          jalaliMonth,
+          typeof title === "string" ? title.trim() || null : null,
+        ]
       );
 
       planId = insertResult.rows[0].id;
-    }
+      newVersion = Number(insertResult.rows[0].version);
+    } else {
+      const plan = existingResult.rows[0];
+      planId = plan.id;
 
-    // جلوگیری از ثبت داده نامعتبر یا غذای متعلق به پروژه دیگر
-    for (const item of items) {
-      const portions = Number(item.planned_portions);
-
-      if (
-        !item.plan_date ||
-        !item.food_id ||
-        !Number.isInteger(portions) ||
-        portions < 0
-      ) {
-        throw new Error("Invalid menu plan item");
+      if (Number(expected_version) !== Number(plan.version)) {
+        throw new Error("VERSION_CONFLICT");
       }
 
-      const foodResult = await client.query(
-        `SELECT id
-         FROM foods
-         WHERE id = $1
-           AND project_id = $2
-           AND is_active = true`,
-        [item.food_id, project_id]
-      );
+      if (plan.status === "draft") {
+        if (correction_request_id) {
+          throw new Error("A correction request is not valid for a draft plan");
+        }
+      } else if (plan.status === "finalized") {
+        const correctionId = parseId(correction_request_id);
+        if (!correctionId) {
+          throw new Error("Finalized plan requires an approved correction");
+        }
 
-      if (foodResult.rows.length === 0) {
-        throw new Error("Food does not belong to this project or is inactive");
+        const correctionResult = await client.query(
+          `SELECT *
+           FROM meal_plan_correction_requests
+           WHERE id = $1
+             AND meal_plan_id = $2
+             AND status = 'approved'
+           FOR UPDATE`,
+          [correctionId, planId]
+        );
+
+        if (!correctionResult.rowCount) {
+          throw new Error("No approved correction request was found");
+        }
+      } else {
+        throw new Error("Invalid plan status");
       }
+
+      newVersion = Number(plan.version) + 1;
 
       await client.query(
-        `INSERT INTO meal_plan_items
-         (meal_plan_id, plan_date, food_id, planned_portions, meal_type, description)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
+        `UPDATE meal_plans
+         SET plan_title = $1,
+             version = $2,
+             updated_at = NOW()
+         WHERE id = $3`,
         [
+          typeof title === "string" ? title.trim() || null : plan.plan_title,
+          newVersion,
           planId,
-          item.plan_date,
-          item.food_id,
-          portions,
-          item.meal_type || null,
-          item.description || null,
         ]
       );
     }
+
+    await mealPlanReplaceItems(client, planId, projectId, items);
 
     await client.query("COMMIT");
 
@@ -1137,22 +957,413 @@ app.put("/api/menu-plans", async (request, reply) => {
       status: "success",
       message: "Menu plan saved successfully",
       plan_id: planId,
+      version: newVersion,
       item_count: items.length,
     };
   } catch (error) {
     await client.query("ROLLBACK");
-    request.log.error(error);
 
-    return reply.code(400).send({
-      status: "error",
-      message: error.message || "Failed to save menu plan",
-    });
+    if (error.message === "VERSION_CONFLICT") {
+      return sendError(reply, 409, "The plan has changed. Please reload it before saving");
+    }
+
+    if (error.code === "23505") {
+      return sendError(reply, 409, "A conflicting menu plan item already exists");
+    }
+
+    request.log.error(error);
+    return sendError(reply, 400, error.message || "Failed to save menu plan");
   } finally {
     client.release();
   }
 });
 
+// ==========================================
+// Finalize menu plan and create revision
+// ==========================================
+
+app.post("/api/menu-plans/:planId/finalize", async (request, reply) => {
+  const planId = parseId(request.params.planId);
+  const {
+    expected_version,
+    finalized_by,
+    correction_request_id,
+  } = request.body || {};
+
+  if (!planId || !String(finalized_by || "").trim()) {
+    return sendError(reply, 400, "Valid planId and finalized_by are required");
+  }
+
+  if (String(finalized_by).trim().length > 200) {
+    return sendError(reply, 400, "finalized_by must not exceed 200 characters");
+  }
+
+  const client = await pool.connect();
+
+  try {
+    await client.query("BEGIN");
+
+    const planResult = await client.query(
+      `SELECT *
+       FROM meal_plans
+       WHERE id = $1
+       FOR UPDATE`,
+      [planId]
+    );
+
+    if (!planResult.rowCount) throw new Error("Menu plan not found");
+
+    const plan = planResult.rows[0];
+
+    if (Number(expected_version) !== Number(plan.version)) {
+      throw new Error("VERSION_CONFLICT");
+    }
+
+    let correction = null;
+
+    if (plan.status === "finalized") {
+      const correctionId = parseId(correction_request_id);
+      if (!correctionId) throw new Error("An approved correction request is required");
+
+      const correctionResult = await client.query(
+        `SELECT *
+         FROM meal_plan_correction_requests
+         WHERE id = $1
+           AND meal_plan_id = $2
+           AND status = 'approved'
+         FOR UPDATE`,
+        [correctionId, planId]
+      );
+
+      if (!correctionResult.rowCount) {
+        throw new Error("Approved correction request not found");
+      }
+
+      correction = correctionResult.rows[0];
+    } else if (plan.status !== "draft") {
+      throw new Error("Invalid plan status");
+    }
+
+    const itemsResult = await client.query(
+      `SELECT
+         mpi.plan_date, mpi.food_id,
+         f.food_code, f.food_name,
+         mpi.planned_portions, mpi.meal_type,
+         mpi.description, mpi.slot_no
+       FROM meal_plan_items mpi
+       JOIN foods f ON f.id = mpi.food_id
+       WHERE mpi.meal_plan_id = $1
+       ORDER BY mpi.plan_date, mpi.slot_no`,
+      [planId]
+    );
+
+    if (!itemsResult.rowCount) throw new Error("A plan must contain at least one food");
+
+    if (itemsResult.rows.some((item) => Number(item.planned_portions) <= 0)) {
+      throw new Error("All planned portions must be greater than zero");
+    }
+
+    const newVersion = Number(plan.version) + 1;
+
+    const revisionResult = await client.query(
+      `SELECT COALESCE(MAX(revision_no), 0) + 1 AS next_revision
+       FROM meal_plan_revisions
+       WHERE meal_plan_id = $1`,
+      [planId]
+    );
+
+    const revisionNo = Number(revisionResult.rows[0].next_revision);
+
+    const snapshot = {
+      plan: {
+        id: plan.id,
+        project_id: plan.project_id,
+        center_id: plan.center_id,
+        plan_year: plan.plan_year,
+        plan_month: plan.plan_month,
+        plan_title: plan.plan_title,
+        version: newVersion,
+        status: "finalized",
+      },
+      items: itemsResult.rows,
+      finalized_at: new Date().toISOString(),
+    };
+
+    await client.query(
+      `UPDATE meal_plans
+       SET status = 'finalized',
+           version = $1,
+           updated_at = NOW()
+       WHERE id = $2`,
+      [newVersion, planId]
+    );
+
+    await client.query(
+      `INSERT INTO meal_plan_revisions
+       (meal_plan_id, revision_no, plan_version,
+        correction_request_id, reason, requested_by,
+        approved_by, finalized_by, snapshot)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)`,
+      [
+        planId,
+        revisionNo,
+        newVersion,
+        correction ? correction.id : null,
+        correction ? correction.reason : "Initial finalization",
+        correction ? correction.requested_by : null,
+        correction ? correction.approved_by : null,
+        String(finalized_by).trim(),
+        JSON.stringify(snapshot),
+      ]
+    );
+
+    if (correction) {
+      await client.query(
+        `UPDATE meal_plan_correction_requests
+         SET status = 'completed', completed_at = NOW()
+         WHERE id = $1`,
+        [correction.id]
+      );
+    }
+
+    await client.query("COMMIT");
+
+    return {
+      status: "success",
+      message: "Menu plan finalized successfully",
+      plan_id: planId,
+      version: newVersion,
+      revision_no: revisionNo,
+    };
+  } catch (error) {
+    await client.query("ROLLBACK");
+
+    if (error.message === "VERSION_CONFLICT") {
+      return sendError(reply, 409, "The plan has changed. Please reload it before finalizing");
+    }
+
+    request.log.error(error);
+    return sendError(reply, 400, error.message || "Failed to finalize menu plan");
+  } finally {
+    client.release();
+  }
+});
+
+// ==========================================
+// Create correction request
+// ==========================================
+
+app.post("/api/menu-plans/:planId/corrections", async (request, reply) => {
+  const planId = parseId(request.params.planId);
+  const { reason, requested_by } = request.body || {};
+
+  if (
+    !planId ||
+    typeof reason !== "string" || !reason.trim() ||
+    typeof requested_by !== "string" || !requested_by.trim()
+  ) {
+    return sendError(reply, 400, "planId, reason and requested_by are required");
+  }
+
+  if (requested_by.trim().length > 200) {
+    return sendError(reply, 400, "requested_by must not exceed 200 characters");
+  }
+
+  try {
+    const planResult = await pool.query(
+      `SELECT id, version, status
+       FROM meal_plans
+       WHERE id = $1`,
+      [planId]
+    );
+
+    if (!planResult.rowCount) return sendError(reply, 404, "Menu plan not found");
+
+    const plan = planResult.rows[0];
+
+    if (plan.status !== "finalized") {
+      return sendError(reply, 409, "Only finalized plans can have correction requests");
+    }
+
+    const result = await pool.query(
+      `INSERT INTO meal_plan_correction_requests
+       (meal_plan_id, reason, requested_by, base_version)
+       VALUES ($1, $2, $3, $4)
+       RETURNING *`,
+      [planId, reason.trim(), requested_by.trim(), plan.version]
+    );
+
+    return reply.code(201).send({
+      status: "success",
+      correction: result.rows[0],
+    });
+  } catch (error) {
+    if (error.code === "23505") {
+      return sendError(reply, 409, "A pending correction request already exists");
+    }
+    request.log.error(error);
+    return sendError(reply, 500, "Could not create correction request");
+  }
+});
+
+// ==========================================
+// Approve correction request
+// ==========================================
+
+app.post(
+  "/api/menu-plans/:planId/corrections/:correctionId/approve",
+  async (request, reply) => {
+    const planId = parseId(request.params.planId);
+    const correctionId = parseId(request.params.correctionId);
+    const { approved_by } = request.body || {};
+
+    if (!planId || !correctionId || !String(approved_by || "").trim()) {
+      return sendError(reply, 400, "Valid IDs and approved_by are required");
+    }
+
+    if (String(approved_by).trim().length > 200) {
+      return sendError(reply, 400, "approved_by must not exceed 200 characters");
+    }
+
+    const client = await pool.connect();
+
+    try {
+      await client.query("BEGIN");
+
+      const planResult = await client.query(
+        `SELECT id, version, status
+         FROM meal_plans
+         WHERE id = $1
+         FOR UPDATE`,
+        [planId]
+      );
+
+      if (!planResult.rowCount || planResult.rows[0].status !== "finalized") {
+        throw new Error("Finalized menu plan not found");
+      }
+
+      const plan = planResult.rows[0];
+
+      const correctionResult = await client.query(
+        `SELECT *
+         FROM meal_plan_correction_requests
+         WHERE id = $1
+           AND meal_plan_id = $2
+           AND status = 'pending'
+         FOR UPDATE`,
+        [correctionId, planId]
+      );
+
+      if (!correctionResult.rowCount) {
+        throw new Error("Pending correction request not found");
+      }
+
+      const correction = correctionResult.rows[0];
+
+      if (Number(correction.base_version) !== Number(plan.version)) {
+        throw new Error("The plan has changed since the correction was requested");
+      }
+
+      const result = await client.query(
+        `UPDATE meal_plan_correction_requests
+         SET status = 'approved',
+             approved_by = $1,
+             approved_at = NOW()
+         WHERE id = $2
+         RETURNING *`,
+        [String(approved_by).trim(), correctionId]
+      );
+
+      await client.query("COMMIT");
+
+      return { status: "success", correction: result.rows[0] };
+    } catch (error) {
+      await client.query("ROLLBACK");
+      request.log.error(error);
+      return sendError(reply, 400, error.message || "Could not approve correction");
+    } finally {
+      client.release();
+    }
+  }
+);
+
+// ==========================================
+// Reject correction request
+// ==========================================
+
+app.post(
+  "/api/menu-plans/:planId/corrections/:correctionId/reject",
+  async (request, reply) => {
+    const planId = parseId(request.params.planId);
+    const correctionId = parseId(request.params.correctionId);
+    const { rejected_by } = request.body || {};
+
+    if (!planId || !correctionId || !String(rejected_by || "").trim()) {
+      return sendError(reply, 400, "Valid IDs and rejected_by are required");
+    }
+
+    if (String(rejected_by).trim().length > 200) {
+      return sendError(reply, 400, "rejected_by must not exceed 200 characters");
+    }
+
+    try {
+      const result = await pool.query(
+        `UPDATE meal_plan_correction_requests
+         SET status = 'rejected',
+             rejected_by = $1,
+             rejected_at = NOW()
+         WHERE id = $2
+           AND meal_plan_id = $3
+           AND status = 'pending'
+         RETURNING *`,
+        [String(rejected_by).trim(), correctionId, planId]
+      );
+
+      if (!result.rowCount) {
+        return sendError(reply, 404, "Pending correction request not found");
+      }
+
+      return { status: "success", correction: result.rows[0] };
+    } catch (error) {
+      request.log.error(error);
+      return sendError(reply, 500, "Could not reject correction");
+    }
+  }
+);
+
+// ==========================================
+// Get menu plan revision history
+// ==========================================
+
+app.get("/api/menu-plans/:planId/revisions", async (request, reply) => {
+  const planId = parseId(request.params.planId);
+
+  if (!planId) return sendError(reply, 400, "Invalid plan ID");
+
+  try {
+    const result = await pool.query(
+      `SELECT *
+       FROM meal_plan_revisions
+       WHERE meal_plan_id = $1
+       ORDER BY revision_no DESC`,
+      [planId]
+    );
+
+    return {
+      status: "success",
+      count: result.rowCount,
+      revisions: result.rows,
+    };
+  } catch (error) {
+    request.log.error(error);
+    return sendError(reply, 500, "Could not retrieve plan revisions");
+  }
+});
+
+// ==========================================
 // Start server
+// ==========================================
+
 const port = Number(process.env.PORT ?? 3000);
 
 app.listen({ host: "0.0.0.0", port }).catch((error) => {
@@ -1160,7 +1371,10 @@ app.listen({ host: "0.0.0.0", port }).catch((error) => {
   process.exit(1);
 });
 
+// ==========================================
 // Graceful shutdown
+// ==========================================
+
 for (const signal of ["SIGTERM", "SIGINT"]) {
   process.on(signal, async () => {
     await pool.end();
