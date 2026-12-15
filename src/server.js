@@ -1379,6 +1379,7 @@ app.get("/api/menu-plans/:planId/revisions", async (request, reply) => {
   }
 });
 
+
 // ==========================================
 // Food Distributions - Save and Retrieve
 // ==========================================
@@ -1394,11 +1395,7 @@ app.get("/api/distributions", async (request, reply) => {
     !centerId ||
     !mealPlanIsValidDate(distributionDate)
   ) {
-    return sendError(
-      reply,
-      400,
-      "Valid project_id, center_id and distribution_date are required"
-    );
+    return sendError(reply, 400, "Valid project_id, center_id and distribution_date are required");
   }
 
   try {
@@ -1412,12 +1409,13 @@ app.get("/api/distributions", async (request, reply) => {
          fd.distributed_portions,
          fd.meal_type,
          fd.description,
+         fd.registered_by,
+         fd.status,
          fd.created_at,
          f.food_code,
          f.food_name
        FROM food_distributions fd
        JOIN foods f ON f.id = fd.food_id
-       JOIN food_centers c ON c.id = fd.center_id
        WHERE fd.project_id = $1
          AND fd.center_id = $2
          AND fd.distribution_date = $3
@@ -1443,16 +1441,25 @@ app.put("/api/distributions", async (request, reply) => {
     project_id,
     center_id,
     distribution_date,
+    registered_by,
+    status,
     items,
   } = request.body || {};
 
   const projectId = parseId(project_id);
   const centerId = parseId(center_id);
+  const registeredBy =
+    typeof registered_by === "string" ? registered_by.trim() : "";
+
+  const distributionStatus = status || "draft";
 
   if (
     !projectId ||
     !centerId ||
     !mealPlanIsValidDate(distribution_date) ||
+    !registeredBy ||
+    registeredBy.length > 200 ||
+    !["draft", "final"].includes(distributionStatus) ||
     !Array.isArray(items) ||
     items.length === 0 ||
     items.length > 500
@@ -1477,11 +1484,7 @@ app.put("/api/distributions", async (request, reply) => {
     }
 
     if (!Number.isSafeInteger(portions) || portions <= 0) {
-      return sendError(
-        reply,
-        400,
-        "Distributed portions must be a positive integer"
-      );
+      return sendError(reply, 400, "Distributed portions must be a positive integer");
     }
 
     if (!allowedMealTypes.includes(item?.meal_type)) {
@@ -1491,11 +1494,7 @@ app.put("/api/distributions", async (request, reply) => {
     const key = `${foodId}:${item.meal_type}`;
 
     if (seen.has(key)) {
-      return sendError(
-        reply,
-        400,
-        "Duplicate food and meal type in distribution items"
-      );
+      return sendError(reply, 400, "Duplicate food and meal type in distribution items");
     }
 
     seen.add(key);
@@ -1530,13 +1529,30 @@ app.put("/api/distributions", async (request, reply) => {
       throw new Error("Center does not belong to this project or is inactive");
     }
 
-    // Prevent simultaneous saves for the same center and date.
+    // Lock saves for this center and date.
     await client.query(
-      `SELECT pg_advisory_xact_lock(
-         hashtext($1)
-       )`,
+      `SELECT pg_advisory_xact_lock(hashtext($1))`,
       [`distribution:${projectId}:${centerId}:${distribution_date}`]
     );
+
+    // A finalized distribution cannot be changed.
+    const existingStatus = await client.query(
+      `SELECT status
+       FROM food_distributions
+       WHERE project_id = $1
+         AND center_id = $2
+         AND distribution_date = $3
+       LIMIT 1
+       FOR UPDATE`,
+      [projectId, centerId, distribution_date]
+    );
+
+    if (
+      existingStatus.rowCount &&
+      existingStatus.rows[0].status === "final"
+    ) {
+      throw new Error("This distribution is finalized and cannot be changed");
+    }
 
     const savedItems = [];
 
@@ -1559,7 +1575,11 @@ app.put("/api/distributions", async (request, reply) => {
         );
       }
 
-      // Find an existing record for the same food, date and meal.
+      const description =
+        typeof item.description === "string"
+          ? item.description.trim() || null
+          : null;
+
       const existingResult = await client.query(
         `SELECT id
          FROM food_distributions
@@ -1581,28 +1601,37 @@ app.put("/api/distributions", async (request, reply) => {
       let result;
 
       if (existingResult.rowCount) {
-        // Update the existing record without changing its ID.
         result = await client.query(
           `UPDATE food_distributions
            SET distributed_portions = $1,
-               description = $2
-           WHERE id = $3
+               description = $2,
+               registered_by = $3,
+               status = $4
+           WHERE id = $5
            RETURNING *`,
           [
             portions,
-            typeof item.description === "string"
-              ? item.description.trim() || null
-              : null,
+            description,
+            registeredBy,
+            distributionStatus,
             existingResult.rows[0].id,
           ]
         );
       } else {
-        // Insert a new distribution record.
         result = await client.query(
           `INSERT INTO food_distributions
-           (project_id, center_id, food_id, distribution_date,
-            distributed_portions, meal_type, description)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           (
+             project_id,
+             center_id,
+             food_id,
+             distribution_date,
+             distributed_portions,
+             meal_type,
+             description,
+             registered_by,
+             status
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
            RETURNING *`,
           [
             projectId,
@@ -1611,9 +1640,9 @@ app.put("/api/distributions", async (request, reply) => {
             distribution_date,
             portions,
             item.meal_type,
-            typeof item.description === "string"
-              ? item.description.trim() || null
-              : null,
+            description,
+            registeredBy,
+            distributionStatus,
           ]
         );
       }
@@ -1627,6 +1656,8 @@ app.put("/api/distributions", async (request, reply) => {
       status: "success",
       message: "Food distributions saved successfully",
       count: savedItems.length,
+      registered_by: registeredBy,
+      status_value: distributionStatus,
       distributions: savedItems,
     };
   } catch (error) {
