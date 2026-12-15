@@ -1380,6 +1380,265 @@ app.get("/api/menu-plans/:planId/revisions", async (request, reply) => {
 });
 
 // ==========================================
+// Food Distributions - Save and Retrieve
+// ==========================================
+
+// Get daily food distribution records
+app.get("/api/distributions", async (request, reply) => {
+  const projectId = parseId(request.query.project_id);
+  const centerId = parseId(request.query.center_id);
+  const distributionDate = request.query.distribution_date;
+
+  if (
+    !projectId ||
+    !centerId ||
+    !mealPlanIsValidDate(distributionDate)
+  ) {
+    return sendError(
+      reply,
+      400,
+      "Valid project_id, center_id and distribution_date are required"
+    );
+  }
+
+  try {
+    const result = await pool.query(
+      `SELECT
+         fd.id,
+         fd.project_id,
+         fd.center_id,
+         fd.food_id,
+         fd.distribution_date,
+         fd.distributed_portions,
+         fd.meal_type,
+         fd.description,
+         fd.created_at,
+         f.food_code,
+         f.food_name
+       FROM food_distributions fd
+       JOIN foods f ON f.id = fd.food_id
+       JOIN food_centers c ON c.id = fd.center_id
+       WHERE fd.project_id = $1
+         AND fd.center_id = $2
+         AND fd.distribution_date = $3
+       ORDER BY fd.meal_type, f.food_code`,
+      [projectId, centerId, distributionDate]
+    );
+
+    return {
+      status: "success",
+      count: result.rowCount,
+      distributions: result.rows,
+    };
+  } catch (error) {
+    request.log.error(error);
+    return sendError(reply, 500, "Could not retrieve food distributions");
+  }
+});
+
+
+// Save daily food distribution records
+app.put("/api/distributions", async (request, reply) => {
+  const {
+    project_id,
+    center_id,
+    distribution_date,
+    items,
+  } = request.body || {};
+
+  const projectId = parseId(project_id);
+  const centerId = parseId(center_id);
+
+  if (
+    !projectId ||
+    !centerId ||
+    !mealPlanIsValidDate(distribution_date) ||
+    !Array.isArray(items) ||
+    items.length === 0 ||
+    items.length > 500
+  ) {
+    return sendError(reply, 400, "Invalid distribution data");
+  }
+
+  const allowedMealTypes = [
+    "lunch",
+    "lunch_type_2",
+    "dinner",
+  ];
+
+  const seen = new Set();
+
+  for (const item of items) {
+    const foodId = parseId(item?.food_id);
+    const portions = Number(item?.distributed_portions);
+
+    if (!foodId) {
+      return sendError(reply, 400, "A valid food_id is required");
+    }
+
+    if (!Number.isSafeInteger(portions) || portions <= 0) {
+      return sendError(
+        reply,
+        400,
+        "Distributed portions must be a positive integer"
+      );
+    }
+
+    if (!allowedMealTypes.includes(item?.meal_type)) {
+      return sendError(reply, 400, "Invalid meal_type");
+    }
+
+    const key = `${foodId}:${item.meal_type}`;
+
+    if (seen.has(key)) {
+      return sendError(
+        reply,
+        400,
+        "Duplicate food and meal type in distribution items"
+      );
+    }
+
+    seen.add(key);
+  }
+
+  const client = await pool.connect();
+
+  try {
+    await client.query("BEGIN");
+
+    const projectResult = await client.query(
+      `SELECT id
+       FROM projects
+       WHERE id = $1 AND is_active = true`,
+      [projectId]
+    );
+
+    if (!projectResult.rowCount) {
+      throw new Error("Project not found or inactive");
+    }
+
+    const centerResult = await client.query(
+      `SELECT id
+       FROM food_centers
+       WHERE id = $1
+         AND project_id = $2
+         AND is_active = true`,
+      [centerId, projectId]
+    );
+
+    if (!centerResult.rowCount) {
+      throw new Error("Center does not belong to this project or is inactive");
+    }
+
+    // Prevent simultaneous saves for the same center and date.
+    await client.query(
+      `SELECT pg_advisory_xact_lock(
+         hashtext($1)
+       )`,
+      [`distribution:${projectId}:${centerId}:${distribution_date}`]
+    );
+
+    const savedItems = [];
+
+    for (const item of items) {
+      const foodId = parseId(item.food_id);
+      const portions = Number(item.distributed_portions);
+
+      const foodResult = await client.query(
+        `SELECT id
+         FROM foods
+         WHERE id = $1
+           AND project_id = $2
+           AND is_active = true`,
+        [foodId, projectId]
+      );
+
+      if (!foodResult.rowCount) {
+        throw new Error(
+          `Food ${foodId} does not belong to this project or is inactive`
+        );
+      }
+
+      // Find an existing record for the same food, date and meal.
+      const existingResult = await client.query(
+        `SELECT id
+         FROM food_distributions
+         WHERE project_id = $1
+           AND center_id = $2
+           AND food_id = $3
+           AND distribution_date = $4
+           AND meal_type = $5
+         FOR UPDATE`,
+        [
+          projectId,
+          centerId,
+          foodId,
+          distribution_date,
+          item.meal_type,
+        ]
+      );
+
+      let result;
+
+      if (existingResult.rowCount) {
+        // Update the existing record without changing its ID.
+        result = await client.query(
+          `UPDATE food_distributions
+           SET distributed_portions = $1,
+               description = $2
+           WHERE id = $3
+           RETURNING *`,
+          [
+            portions,
+            typeof item.description === "string"
+              ? item.description.trim() || null
+              : null,
+            existingResult.rows[0].id,
+          ]
+        );
+      } else {
+        // Insert a new distribution record.
+        result = await client.query(
+          `INSERT INTO food_distributions
+           (project_id, center_id, food_id, distribution_date,
+            distributed_portions, meal_type, description)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           RETURNING *`,
+          [
+            projectId,
+            centerId,
+            foodId,
+            distribution_date,
+            portions,
+            item.meal_type,
+            typeof item.description === "string"
+              ? item.description.trim() || null
+              : null,
+          ]
+        );
+      }
+
+      savedItems.push(result.rows[0]);
+    }
+
+    await client.query("COMMIT");
+
+    return {
+      status: "success",
+      message: "Food distributions saved successfully",
+      count: savedItems.length,
+      distributions: savedItems,
+    };
+  } catch (error) {
+    await client.query("ROLLBACK");
+    request.log.error(error);
+    return sendError(reply, 400, error.message || "Failed to save distributions");
+  } finally {
+    client.release();
+  }
+});
+
+// ==========================================
 // Start server
 // ==========================================
 
