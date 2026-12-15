@@ -640,6 +640,7 @@ const mealPlanGetJalaliParts = (dateString) => {
   };
 };
 
+
 const mealPlanValidateItems = (items, year, month) => {
   if (!Array.isArray(items)) throw new Error("Items must be an array");
 
@@ -649,6 +650,50 @@ const mealPlanValidateItems = (items, year, month) => {
     if (!item || typeof item !== "object") {
       throw new Error("Invalid menu plan item");
     }
+
+    if (!parseId(item.food_id)) throw new Error("A valid food_id is required");
+
+    const slotNo = Number(item.slot_no);
+    const portions = Number(item.planned_portions);
+
+    if (![1, 2, 3].includes(slotNo)) {
+      throw new Error("slot_no must be 1, 2 or 3");
+    }
+
+    if (!Number.isSafeInteger(portions) || portions < 0) {
+      throw new Error("Invalid planned portions");
+    }
+
+    if (!mealPlanIsValidDate(item.plan_date)) {
+      throw new Error("Invalid plan_date. Use YYYY-MM-DD");
+    }
+
+    const jalali = mealPlanGetJalaliParts(item.plan_date);
+
+    if (jalali.year !== Number(year) || jalali.month !== Number(month)) {
+      throw new Error("An item date does not belong to the selected Jalali month");
+    }
+
+    const allowedMealTypes = {
+      1: ["lunch"],
+      2: ["lunch_type_2"],
+      3: ["dinner"],
+    };
+
+    if (!allowedMealTypes[slotNo].includes(item.meal_type)) {
+      throw new Error("Invalid meal_type for the selected slot");
+    }
+
+    const key = `${item.plan_date}:${slotNo}`;
+
+    if (seenSlots.has(key)) {
+      throw new Error("Duplicate date and slot in menu plan");
+    }
+
+    seenSlots.add(key);
+  }
+};
+
 
     if (!parseId(item.food_id)) throw new Error("A valid food_id is required");
 
