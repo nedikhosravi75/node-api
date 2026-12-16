@@ -310,8 +310,59 @@ app.patch("/api/centers/:centerId/status", async (request, reply) => {
   }
 });
 
+ // ==========================================
+// Ingredients - Get project ingredients
 // ==========================================
-// Foods
+
+app.get("/api/projects/:projectId/ingredients", async (request, reply) => {
+  try {
+    const projectId = parseId(request.params.projectId);
+
+    if (!projectId) {
+      return sendError(reply, 400, "Invalid project ID");
+    }
+
+    const projectResult = await pool.query(
+      `SELECT id, project_code, project_name
+       FROM projects
+       WHERE id = $1 AND is_active = true`,
+      [projectId]
+    );
+
+    if (!projectResult.rowCount) {
+      return sendError(reply, 404, "Project not found");
+    }
+
+    const result = await pool.query(
+      `SELECT
+         id,
+         project_id,
+         ingredient_code,
+         ingredient_name,
+         unit,
+         description,
+         is_active
+       FROM ingredients
+       WHERE project_id = $1
+         AND is_active = true
+       ORDER BY ingredient_code`,
+      [projectId]
+    );
+
+    return {
+      status: "success",
+      project: projectResult.rows[0],
+      count: result.rowCount,
+      ingredients: result.rows,
+    };
+  } catch (error) {
+    request.log.error(error);
+    return sendError(reply, 500, "Could not retrieve project ingredients");
+  }
+});
+
+// ==========================================
+
 // ==========================================
 
 app.get("/api/projects/:projectId/foods", async (request, reply) => {
