@@ -701,74 +701,80 @@ function Warehouse() {
             </span>
           </div>
 
-          {activeSection === 'dashboard' && (
-            <>
-              <div className="warehouse-stats">
-                {[
-                  {
-                    title: 'اقلام موجودی',
-                    value: '—',
-                    note: 'تعداد کالاهای دارای موجودی',
-                    icon: '▥',
-                    color: 'red',
-                  },
-                  {
-                    title: 'اقلام دارای کسری',
-                    value: '—',
-                    note: 'نیازمند تأمین',
-                    icon: '!',
-                    color: 'orange',
-                  },
-                  {
-                    title: 'درخواست خرید باز',
-                    value: '—',
-                    note: 'در انتظار اقدام',
-                    icon: '↗',
-                    color: 'blue',
-                  },
-                  {
-                    title: 'هشدارهای انبار',
-                    value: '—',
-                    note: 'انقضا و کنترل موجودی',
-                    icon: '◷',
-                    color: 'green',
-                  },
-                ].map((item) => (
-                  <div className="warehouse-stat-card" key={item.title}>
-                    <div className="warehouse-stat-top">
-                      <span>{item.title}</span>
-                      <span className={`warehouse-stat-icon ${item.color}`}>
-                        {item.icon}
-                      </span>
-                    </div>
-                    <strong>{item.value}</strong>
-                    <small>{item.note}</small>
-                  </div>
-                ))}
-              </div>
+         
+{activeSection === 'dashboard' && (
+  <>
+    <div className="warehouse-stats">
+      {[
+        {
+          title: 'مواد اولیه فعال',
+          value: ingredients.length.toLocaleString('fa-IR'),
+          note: 'تعداد مواد اولیه ثبت‌شده در پروژه',
+          icon: '▥',
+          color: 'red',
+        },
+        {
+          title: 'مراکز فعال',
+          value: centers.length.toLocaleString('fa-IR'),
+          note: 'تعداد مراکز فعال پروژه',
+          icon: '⌂',
+          color: 'blue',
+        },
+        {
+          title: 'وضعیت موجودی',
+          value: 'در حال راه‌اندازی',
+          note: 'دفتر موجودی هنوز فعال نشده است',
+          icon: '◷',
+          color: 'orange',
+        },
+        {
+          title: 'وضعیت خرید',
+          value: 'در حال راه‌اندازی',
+          note: 'مدیریت درخواست‌های خرید در مرحله بعد',
+          icon: '↗',
+          color: 'green',
+        },
+      ].map((item) => (
+        <div className="warehouse-stat-card" key={item.title}>
+          <div className="warehouse-stat-top">
+            <span>{item.title}</span>
+            <span className={`warehouse-stat-icon ${item.color}`}>
+              {item.icon}
+            </span>
+          </div>
+          <strong>{item.value}</strong>
+          <small>{item.note}</small>
+        </div>
+      ))}
+    </div>
 
-              <div className="warehouse-panel">
-                <div className="warehouse-panel-heading">
-                  <div>
-                    <h3>وضعیت انبار مرکز انتخاب‌شده</h3>
-                    <p>
-                      پس از طراحی و اتصال اسناد انبار، اطلاعات واقعی
-                      موجودی این مرکز نمایش داده می‌شود.
-                    </p>
-                  </div>
-                </div>
+    <div className="warehouse-panel">
+      <div className="warehouse-panel-heading">
+        <div>
+          <h3>وضعیت انبار مرکز انتخاب‌شده</h3>
+          <p>
+            اطلاعات پایه پروژه و مرکز انتخاب‌شده از سرویس سامانه دریافت شده است.
+          </p>
+        </div>
+      </div>
 
-                <div className="warehouse-empty">
-                  <span className="warehouse-empty-icon">▥</span>
-                  <strong>اطلاعات موجودی هنوز ثبت نشده است</strong>
-                  <p>
-                    فهرست مواد اولیه پروژه دریافت شده است؛ مانده موجودی
-                    پس از راه‌اندازی اسناد انبار نمایش داده می‌شود.
-                  </p>
-                </div>
-              </div>
-            </>
-          )}
+      <div className="warehouse-empty">
+        <span className="warehouse-empty-icon">▥</span>
+        <strong>
+          {activeCenter
+            ? `انبار ${activeCenter.center_name}`
+            : 'مرکز طبخ انتخاب نشده است'}
+        </strong>
+        <p>
+          در حال حاضر {ingredients.length.toLocaleString('fa-IR')} ماده اولیه
+          فعال در پروژه ثبت شده است.
+          برای نمایش موجودی واقعی، ابتدا باید اسناد افتتاحیه،
+          رسید و حواله انبار راه‌اندازی شوند.
+        </p>
+      </div>
+    </div>
+  </>
+)}
 
           {activeSection === 'inventory' && (
             <div className="warehouse-panel">
