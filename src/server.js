@@ -309,7 +309,7 @@ app.patch("/api/centers/:centerId/status", async (request, reply) => {
   }
 });
 
- // ==========================================
+// ==========================================
 // Ingredients - Get project ingredients
 // ==========================================
 
@@ -361,7 +361,7 @@ app.get("/api/projects/:projectId/ingredients", async (request, reply) => {
 });
 
 // ==========================================
-
+// Foods
 // ==========================================
 
 app.get("/api/projects/:projectId/foods", async (request, reply) => {
@@ -662,7 +662,6 @@ app.post("/api/projects/:projectId/foods/bulk", async (request, reply) => {
   }
 });
 
-
 // ==========================================
 // Meal Plan helpers
 // ==========================================
@@ -933,15 +932,16 @@ app.put("/api/menu-plans", async (request, reply) => {
       throw new Error("Center does not belong to this project or is inactive");
     }
 
+    // Find and lock the plan for this exact project, center and month.
     const existingResult = await client.query(
       `SELECT *
        FROM meal_plans
        WHERE project_id = $1
-  AND center_id = $2
-  AND plan_year = $3
-  AND plan_month = $4
-FOR UPDATE`,
-[projectId, centerId, jalaliYear, jalaliMonth]
+         AND center_id = $2
+         AND plan_year = $3
+         AND plan_month = $4
+       FOR UPDATE`,
+      [projectId, centerId, jalaliYear, jalaliMonth]
     );
 
     let planId;
@@ -1430,7 +1430,6 @@ app.get("/api/menu-plans/:planId/revisions", async (request, reply) => {
   }
 });
 
-
 // ==========================================
 // Food Distributions - Save and Retrieve
 // ==========================================
@@ -1484,7 +1483,6 @@ app.get("/api/distributions", async (request, reply) => {
     return sendError(reply, 500, "Could not retrieve food distributions");
   }
 });
-
 
 // Save daily food distribution records
 app.put("/api/distributions", async (request, reply) => {
@@ -1587,21 +1585,22 @@ app.put("/api/distributions", async (request, reply) => {
     );
 
     // A finalized distribution cannot be changed.
-   const existingFinal = await client.query(
-  `SELECT EXISTS (
-     SELECT 1
-     FROM food_distributions
-     WHERE project_id = $1
-       AND center_id = $2
-       AND distribution_date = $3
-       AND status = 'final'
-   ) AS has_final`,
-  [projectId, centerId, distribution_date]
-);
+    // Check ALL records for this project, center and date.
+    const existingFinal = await client.query(
+      `SELECT EXISTS (
+         SELECT 1
+         FROM food_distributions
+         WHERE project_id = $1
+           AND center_id = $2
+           AND distribution_date = $3
+           AND status = 'final'
+       ) AS has_final`,
+      [projectId, centerId, distribution_date]
+    );
 
-if (existingFinal.rows[0].has_final) {
-  throw new Error("This distribution is finalized and cannot be changed");
-}
+    if (existingFinal.rows[0].has_final) {
+      throw new Error("This distribution is finalized and cannot be changed");
+    }
 
     const savedItems = [];
 
