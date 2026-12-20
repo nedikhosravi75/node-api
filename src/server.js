@@ -1,7 +1,7 @@
 import Fastify from "fastify";
 import pg from "pg";
 import { registerAuthRoutes } from "./auth.routes.js";
-import { registerWarehouseRoutes } from "./warehouse.routes.js";!request.user
+import { registerWarehouseRoutes } from "./warehouse.routes.js";
 import cors from "@fastify/cors";
 
 const { Pool } = pg;
@@ -72,11 +72,10 @@ app.addHook("preHandler", async (request, reply) => {
   if (!request.user) {
     return reply.code(401).send({
       status: "error",
-      message: "برای استفاده از سامانه ابتدا وارد شوید.",
+      message: "برای استفاده از سامانه ابتدا وارد شوید."
     });
   }
 });
-
 await registerWarehouseRoutes(app, pool);
 // ==========================================
 // Projects
