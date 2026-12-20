@@ -1,7 +1,7 @@
 import Fastify from "fastify";
 import pg from "pg";
 import { registerAuthRoutes } from "./auth.routes.js";
-import { registerWarehouseRoutes } from "./warehouse.routes.js";
+import { registerWarehouseRoutes } from "./warehouse.routes.js";!request.user
 import cors from "@fastify/cors";
 
 const { Pool } = pg;
@@ -74,7 +74,6 @@ app.addHook("preHandler", async (request, reply) => {
       status: "error",
       message: "برای استفاده از سامانه ابتدا وارد شوید.",
     });
-  }
   }
 });
 
