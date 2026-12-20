@@ -75,6 +75,7 @@ app.addHook("preHandler", async (request, reply) => {
       message: "برای استفاده از سامانه ابتدا وارد شوید.",
     });
   }
+  }
 });
 
 await registerWarehouseRoutes(app, pool);
