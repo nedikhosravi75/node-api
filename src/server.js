@@ -54,14 +54,25 @@ app.get("/api/db-check", async (request, reply) => {
 });
 await registerAuthRoutes(app, pool);
 
-  if (
-    request.url === "/health" ||
-    request.url === "/" ||
-    request.url === "/api/auth/login"
-  ) return;
+// Authentication guard for protected API routes
+app.addHook("preHandler", async (request, reply) => {
+  if (request.method === "OPTIONS") return;
+
+  const path = request.url.split("?")[0];
+
+  const publicRoutes = [
+    "/",
+    "/health",
+    "/api/db-check",
+    "/api/auth/login",
+  ];
+
+  if (publicRoutes.includes(path)) return;
+
+  if (!request.user) {
     return reply.code(401).send({
       status: "error",
-      message: "برای استفاده از سامانه ابتدا وارد شوید."
+      message: "برای استفاده از سامانه ابتدا وارد شوید.",
     });
   }
 });
