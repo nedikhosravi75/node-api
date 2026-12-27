@@ -1,35 +1,56 @@
-
 /**
  * Atyieh Catering - Warehouse API module
  *
  * این فایل جدا از server.js است و APIهای قبلی را تغییر نمی‌دهد.
  *
- * اتصال به سرور اصلی در مرحله بعد انجام می‌شود:
+ * اتصال به سرور اصلی:
  * import { registerWarehouseRoutes } from "./warehouse.routes.js";
  * await registerWarehouseRoutes(app, pool);
  *
  * نکته امنیتی:
  * تمام مسیرها به request.user احراز هویت‌شده نیاز دارند.
- * اطلاعات کاربر نباید از body یا query دریافت شود.
+ * اطلاعات کاربر نباید از body یا query برای تعیین دسترسی دریافت شود.
  */
 
 const DOCUMENT_TYPES = new Set([
-  "opening", "receipt", "issue", "return",
-  "adjustment_in", "adjustment_out", "transfer_in", "transfer_out"
+  "opening",
+  "receipt",
+  "issue",
+  "return",
+  "adjustment_in",
+  "adjustment_out",
+  "transfer_in",
+  "transfer_out"
 ]);
 
 const IN_TYPES = new Set([
-  "opening", "receipt", "return", "adjustment_in", "transfer_in"
+  "opening",
+  "receipt",
+  "return",
+  "adjustment_in",
+  "transfer_in"
 ]);
 
 const OUT_TYPES = new Set([
-  "issue", "adjustment_out", "transfer_out"
+  "issue",
+  "adjustment_out",
+  "transfer_out"
 ]);
 
 function httpError(statusCode, message) {
   const error = new Error(message);
   error.statusCode = statusCode;
   return error;
+}
+
+async function rollbackIfNeeded(client, inTransaction) {
+  if (!inTransaction) return;
+
+  try {
+    await client.query("ROLLBACK");
+  } catch (rollbackError) {
+    // خطای rollback نباید خطای اصلی را پنهان کند.
+  }
 }
 
 function positiveId(value) {
@@ -39,14 +60,22 @@ function positiveId(value) {
 
 function positiveNumber(value, fieldName) {
   const n = Number(value);
+
   if (!Number.isFinite(n) || n <= 0) {
-    throw httpError(400, `${fieldName} باید عددی بزرگ‌تر از صفر باشد.`);
+    throw httpError(
+      400,
+      `${fieldName} باید عددی بزرگ‌تر از صفر باشد.`
+    );
   }
+
   return n;
 }
 
 function optionalText(value) {
-  if (value === undefined || value === null || value === "") return null;
+  if (value === undefined || value === null || value === "") {
+    return null;
+  }
+
   return String(value).trim();
 }
 
@@ -54,7 +83,10 @@ function requireUser(request) {
   const user = request.user;
 
   if (!user || !positiveId(user.id) || !user.role_code) {
-    throw httpError(401, "برای استفاده از انبار ابتدا باید وارد سامانه شوید.");
+    throw httpError(
+      401,
+      "برای استفاده از انبار ابتدا باید وارد سامانه شوید."
+    );
   }
 
   return user;
@@ -62,7 +94,7 @@ function requireUser(request) {
 
 function canManageAll(user) {
   return [
-    "SYSTEM_ADMIN",
+    "SYSTEM_ADMIN"
   ].includes(String(user.role_code).toUpperCase());
 }
 
@@ -70,44 +102,91 @@ function canReadAll(user) {
   return canManageAll(user);
 }
 
-async function assertWarehouseAccess(client, user, warehouseId, operation = "read") {
+async function assertWarehouseAccess(
+  client,
+  user,
+  warehouseId,
+  operation = "read"
+) {
   const result = await client.query(
-    `SELECT id, project_id, center_id, is_active FROM warehouses WHERE id = $1`,
+    `SELECT id, project_id, center_id, is_active
+       FROM warehouses
+      WHERE id = $1`,
     [warehouseId]
   );
+
   if (!result.rowCount || !result.rows[0].is_active) {
-    throw httpError(404, "انبار موردنظر پیدا نشد یا غیرفعال است.");
+    throw httpError(
+      404,
+      "انبار موردنظر پیدا نشد یا غیرفعال است."
+    );
   }
+
   const warehouse = result.rows[0];
   const role = String(user.role_code).toUpperCase();
-if (
-  ![
-    "SYSTEM_ADMIN",
-    "PROJECT_MANAGER",
-    "WAREHOUSE_OPERATOR",
-    "CENTER_OPERATOR",
-    "SUPERVISOR"
-  ].includes(role)
-) {
-  throw httpError(403, "نقش کاربری مجاز نیست.");
-        }
-  if (role === "SYSTEM_ADMIN") return warehouse;
+
+  if (
+    ![
+      "SYSTEM_ADMIN",
+      "PROJECT_MANAGER",
+      "WAREHOUSE_OPERATOR",
+      "CENTER_OPERATOR",
+      "SUPERVISOR"
+    ].includes(role)
+  ) {
+    throw httpError(403, "نقش کاربری مجاز نیست.");
+  }
+
+  if (role === "SYSTEM_ADMIN") {
+    return warehouse;
+  }
+
   if (role === "PROJECT_MANAGER") {
-    if (Number(user.project_id) !== Number(warehouse.project_id)) {
-      throw httpError(403, "به انبار این پروژه دسترسی ندارید.");
+    if (
+      Number(user.project_id) !== Number(warehouse.project_id)
+    ) {
+      throw httpError(
+        403,
+        "به انبار این پروژه دسترسی ندارید."
+      );
     }
+
     return warehouse;
   }
-  if (["WAREHOUSE_OPERATOR", "CENTER_OPERATOR", "SUPERVISOR"].includes(role)) {
-    if (Number(user.center_id) !== Number(warehouse.center_id)) {
-      throw httpError(403, "فقط به انبار مرکز تخصیص‌یافته دسترسی دارید.");
+
+  if (
+    [
+      "WAREHOUSE_OPERATOR",
+      "CENTER_OPERATOR",
+      "SUPERVISOR"
+    ].includes(role)
+  ) {
+    if (
+      Number(user.center_id) !== Number(warehouse.center_id)
+    ) {
+      throw httpError(
+        403,
+        "فقط به انبار مرکز تخصیص‌یافته دسترسی دارید."
+      );
     }
-    if (operation === "finalize" && role === "WAREHOUSE_OPERATOR") {
-      throw httpError(403, "انباردار مجاز به نهایی‌سازی یا ابطال سند نیست.");
+
+    if (
+      operation === "finalize" &&
+      role === "WAREHOUSE_OPERATOR"
+    ) {
+      throw httpError(
+        403,
+        "انباردار مجاز به نهایی‌سازی یا ابطال سند نیست."
+      );
     }
+
     return warehouse;
   }
-  throw httpError(403, "نقش کاربری اجازه دسترسی به انبار را ندارد.");
+
+  throw httpError(
+    403,
+    "نقش کاربری اجازه دسترسی به انبار را ندارد."
+  );
 }
 
 async function nextId(client, tableName) {
@@ -128,7 +207,8 @@ async function nextId(client, tableName) {
   );
 
   const result = await client.query(
-    `SELECT COALESCE(MAX(id), 0) + 1 AS next_id FROM ${tableName}`
+    `SELECT COALESCE(MAX(id), 0) + 1 AS next_id
+       FROM ${tableName}`
   );
 
   return Number(result.rows[0].next_id);
@@ -165,14 +245,20 @@ async function resolveConversion(
   unitName,
   requestedFactor
 ) {
-  const settings = await getIngredientSettings(client, ingredientId);
+  const settings = await getIngredientSettings(
+    client,
+    ingredientId
+  );
 
   if (unitName === settings.base_unit) {
     if (
       requestedFactor !== undefined &&
       Number(requestedFactor) !== 1
     ) {
-      throw httpError(400, "ضریب واحد پایه باید دقیقاً ۱ باشد.");
+      throw httpError(
+        400,
+        "ضریب واحد پایه باید دقیقاً ۱ باشد."
+      );
     }
 
     return {
@@ -197,7 +283,9 @@ async function resolveConversion(
     );
   }
 
-  const approvedFactor = Number(result.rows[0].conversion_factor);
+  const approvedFactor = Number(
+    result.rows[0].conversion_factor
+  );
 
   if (
     requestedFactor !== undefined &&
@@ -276,20 +364,36 @@ async function getAvailableBalance(
 
 export async function registerWarehouseRoutes(app, pool) {
   if (!pool || typeof pool.connect !== "function") {
-    throw new Error("registerWarehouseRoutes requires a PostgreSQL pool");
+    throw new Error(
+      "registerWarehouseRoutes requires a PostgreSQL pool"
+    );
   }
 
   // فهرست انبارهای مجاز برای کاربر
   app.get("/api/warehouses", async (request, reply) => {
     try {
       const user = requireUser(request);
-      const projectId = request.query?.project_id
-        ? positiveId(request.query.project_id)
-        : null;
 
-      const centerId = request.query?.center_id
-        ? positiveId(request.query.center_id)
-        : null;
+      const rawProjectId = request.query?.project_id;
+const rawCenterId = request.query?.center_id;
+
+const projectId =
+  rawProjectId === undefined || rawProjectId === ""
+    ? null
+    : positiveId(rawProjectId);
+
+const centerId =
+  rawCenterId === undefined || rawCenterId === ""
+    ? null
+    : positiveId(rawCenterId);
+
+if (rawProjectId !== undefined && rawProjectId !== "" && !projectId) {
+  throw httpError(400, "شناسه پروژه معتبر نیست.");
+}
+
+if (rawCenterId !== undefined && rawCenterId !== "" && !centerId) {
+  throw httpError(400, "شناسه مرکز طبخ معتبر نیست.");
+}
 
       let sql = `
         SELECT
@@ -310,17 +414,19 @@ export async function registerWarehouseRoutes(app, pool) {
 
       const params = [];
       const role = String(user.role_code).toUpperCase();
-if (
-  ![
-    "SYSTEM_ADMIN",
-    "PROJECT_MANAGER",
-    "WAREHOUSE_OPERATOR",
-    "CENTER_OPERATOR",
-    "SUPERVISOR"
-  ].includes(role)
-) {
-  throw httpError(403, "نقش کاربری مجاز نیست.");
-}
+
+      if (
+        ![
+          "SYSTEM_ADMIN",
+          "PROJECT_MANAGER",
+          "WAREHOUSE_OPERATOR",
+          "CENTER_OPERATOR",
+          "SUPERVISOR"
+        ].includes(role)
+      ) {
+        throw httpError(403, "نقش کاربری مجاز نیست.");
+      }
+
       if (
         !canReadAll(user) &&
         role !== "PROJECT_MANAGER" &&
@@ -330,7 +436,10 @@ if (
           "SUPERVISOR"
         ].includes(role)
       ) {
-        throw httpError(403, "دسترسی به فهرست انبارها مجاز نیست.");
+        throw httpError(
+          403,
+          "دسترسی به فهرست انبارها مجاز نیست."
+        );
       }
 
       if (role === "PROJECT_MANAGER") {
@@ -380,8 +489,7 @@ if (
       });
     }
   });
-
-  // موجودی واقعی انبار
+    // موجودی واقعی انبار
   app.get(
     "/api/warehouses/:warehouseId/stock",
     async (request, reply) => {
@@ -389,7 +497,9 @@ if (
 
       try {
         const user = requireUser(request);
-        const warehouseId = positiveId(request.params.warehouseId);
+        const warehouseId = positiveId(
+          request.params.warehouseId
+        );
 
         if (!warehouseId) {
           throw httpError(400, "شناسه انبار معتبر نیست.");
@@ -399,8 +509,8 @@ if (
           client,
           user,
           warehouseId,
-        "read"
-      );
+          "read"
+        );
 
         const result = await client.query(
           `SELECT
@@ -452,7 +562,9 @@ if (
 
       try {
         const user = requireUser(request);
-        const warehouseId = positiveId(request.params.warehouseId);
+        const warehouseId = positiveId(
+          request.params.warehouseId
+        );
 
         if (!warehouseId) {
           throw httpError(400, "شناسه انبار معتبر نیست.");
@@ -462,8 +574,8 @@ if (
           client,
           user,
           warehouseId,
-        "read"
-      );
+          "read"
+        );
 
         const result = await client.query(
           `SELECT
@@ -512,7 +624,9 @@ if (
 
       try {
         const user = requireUser(request);
-        const documentId = positiveId(request.params.documentId);
+        const documentId = positiveId(
+          request.params.documentId
+        );
 
         if (!documentId) {
           throw httpError(400, "شناسه سند معتبر نیست.");
@@ -533,8 +647,8 @@ if (
           client,
           user,
           docResult.rows[0].warehouse_id,
-        "read"
-      );
+          "read"
+        );
 
         const items = await client.query(
           `SELECT
@@ -568,440 +682,534 @@ if (
   );
 
   // ایجاد پیش‌نویس سند انبار
-  app.post("/api/warehouses/:warehouseId/documents", async (request, reply) => {
-    const client = await pool.connect();
-
-    try {
-      const user = requireUser(request);
-      const warehouseId = positiveId(request.params.warehouseId);
-
-      if (!warehouseId) {
-        throw httpError(400, "شناسه انبار معتبر نیست.");
-      }
-
-      await client.query("BEGIN");
-
-      await assertWarehouseAccess(
-        client,
-        user,
-        warehouseId,
-        "draft"
-      );
-
-      const body = request.body || {};
-      const documentType = String(body.document_type || "");
-
-      if (!DOCUMENT_TYPES.has(documentType)) {
-        throw httpError(400, "نوع سند معتبر نیست.");
-      }
-
-      const documentNumber = optionalText(body.document_number);
-
-      if (!documentNumber) {
-        throw httpError(400, "شماره سند الزامی است.");
-      }
-
-      const documentId = await nextId(client, "warehouse_documents");
-
-      const result = await client.query(
-        `INSERT INTO warehouse_documents (
-           id,
-           warehouse_id,
-           document_number,
-           document_type,
-           document_date,
-           status,
-           reference_number,
-           description
-         )
-         VALUES ($1, $2, $3, $4, COALESCE($5::date, CURRENT_DATE), 'draft', $6, $7)
-         RETURNING *`,
-        [
-          documentId,
-          warehouseId,
-          documentNumber,
-          documentType,
-          body.document_date || null,
-          optionalText(body.reference_number),
-          optionalText(body.description)
-        ]
-      );
-
-      await client.query("COMMIT");
-
-      return {
-        status: "success",
-        document: result.rows[0]
-      };
-    } catch (error) {
-      await client.query("ROLLBACK");
-
-      return reply.code(error.statusCode || (error.code === "23505" ? 409 : 500)).send({
-        status: "error",
-        message: error.code === "23505"
-          ? "شماره سند در این انبار قبلاً ثبت شده است."
-          : error.message || "خطا در ایجاد سند"
-      });
-    } finally {
-      client.release();
-    }
-  });
-
-  // افزودن قلم به سند پیش‌نویس
-  app.post("/api/warehouse-documents/:documentId/items", async (request, reply) => {
-    const client = await pool.connect();
-
-    try {
-      const user = requireUser(request);
-      const documentId = positiveId(request.params.documentId);
-
-      if (!documentId) {
-        throw httpError(400, "شناسه سند معتبر نیست.");
-      }
-
-      await client.query("BEGIN");
-
-      const docResult = await client.query(
-        `SELECT *
-           FROM warehouse_documents
-          WHERE id = $1
-          FOR UPDATE`,
-        [documentId]
-      );
-
-      if (!docResult.rowCount) {
-        throw httpError(404, "سند پیدا نشد.");
-      }
-
-      const document = docResult.rows[0];
-
-      await assertWarehouseAccess(
-        client,
-        user,
-        document.warehouse_id,
-        "draft"
-      );
-
-      if (document.status !== "draft") {
-        throw httpError(409, "فقط به سند پیش‌نویس می‌توان قلم اضافه کرد.");
-      }
-
-      const body = request.body || {};
-      const ingredientId = positiveId(body.ingredient_id);
-
-      if (!ingredientId) {
-        throw httpError(400, "ماده اولیه معتبر نیست.");
-      }
-
-      const quantity = positiveNumber(body.quantity, "مقدار");
-      const unitName = optionalText(body.unit_name);
-
-      if (!unitName) {
-        throw httpError(400, "واحد کالا الزامی است.");
-      }
-
-      const ingredientResult = await client.query(
-        `SELECT id
-           FROM ingredients
-          WHERE id = $1
-            AND project_id = (
-              SELECT project_id
-                FROM warehouses
-               WHERE id = $2
-            )
-            AND is_active = TRUE`,
-        [ingredientId, document.warehouse_id]
-      );
-
-      if (!ingredientResult.rowCount) {
-        throw httpError(400, "این ماده اولیه متعلق به پروژه انبار نیست.");
-      }
-
-      const conversion = await resolveConversion(
-        client,
-        ingredientId,
-        unitName,
-        body.conversion_factor
-      );
-
-      const baseQuantity = quantity * conversion.factor;
-
-      if (!Number.isFinite(baseQuantity) || baseQuantity <= 0) {
-        throw httpError(400, "مقدار پایه معتبر نیست.");
-      }
-
-      const batch = await validateBatch(
-        client,
-        document.warehouse_id,
-        ingredientId,
-        body.batch_id
-      );
-
-      if (
-        OUT_TYPES.has(document.document_type) &&
-        batch &&
-        batch.quality_status !== "approved"
-      ) {
-        throw httpError(409, "از بچ تأییدنشده نمی‌توان حواله صادر کرد.");
-      }
-
-      const unitPrice =
-        body.unit_price === undefined ||
-        body.unit_price === null ||
-        body.unit_price === ""
-          ? null
-          : Number(body.unit_price);
-
-      if (
-        unitPrice !== null &&
-        (!Number.isFinite(unitPrice) || unitPrice < 0)
-      ) {
-        throw httpError(400, "قیمت واحد معتبر نیست.");
-      }
-
-      const itemId = await nextId(client, "warehouse_document_items");
-
-      const result = await client.query(
-        `INSERT INTO warehouse_document_items (
-           id,
-           document_id,
-           ingredient_id,
-           batch_id,
-           quantity,
-           unit_name,
-           conversion_factor,
-           base_quantity,
-           unit_price,
-           description
-         )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-         RETURNING *`,
-        [
-          itemId,
-          documentId,
-          ingredientId,
-          body.batch_id ? Number(body.batch_id) : null,
-          quantity,
-          unitName,
-          conversion.factor,
-          baseQuantity,
-          unitPrice,
-          optionalText(body.description)
-        ]
-      );
-
-      await client.query("COMMIT");
-
-      return {
-        status: "success",
-        item: result.rows[0]
-      };
-    } catch (error) {
-      await client.query("ROLLBACK");
-
-      return reply.code(error.statusCode || 500).send({
-        status: "error",
-        message: error.message || "خطا در افزودن قلم سند"
-      });
-    } finally {
-      client.release();
-    }
-  });
-
-  // نهایی‌سازی سند و ثبت گردش موجودی
-  app.post("/api/warehouse-documents/:documentId/post", async (request, reply) => {
-    const client = await pool.connect();
-
-    try {
-      const user = requireUser(request);
-      const documentId = positiveId(request.params.documentId);
-
-      if (!documentId) {
-        throw httpError(400, "شناسه سند معتبر نیست.");
-      }
-
-      await client.query("BEGIN");
-
-      const docResult = await client.query(
-        `SELECT *
-           FROM warehouse_documents
-          WHERE id = $1
-          FOR UPDATE`,
-        [documentId]
-      );
-
-      if (!docResult.rowCount) {
-        throw httpError(404, "سند پیدا نشد.");
-      }
-
-      const document = docResult.rows[0];
-
-      await assertWarehouseAccess(
-        client,
-        user,
-        document.warehouse_id,
-        "finalize"
-      );
-
-      if (document.status !== "draft") {
-        throw httpError(409, "این سند قبلاً نهایی شده یا قابل نهایی‌سازی نیست.");
-      }
-
-      // قفل انبار برای جلوگیری از ثبت هم‌زمان خروجی بیش از موجودی
-      await client.query(
-        `SELECT id
-           FROM warehouses
-          WHERE id = $1
-          FOR UPDATE`,
-        [document.warehouse_id]
-      );
-
-      const itemsResult = await client.query(
-        `SELECT *
-           FROM warehouse_document_items
-          WHERE document_id = $1
-          ORDER BY id
-          FOR UPDATE`,
-        [documentId]
-      );
-
-      const items = itemsResult.rows;
-
-      if (!items.length) {
-        throw httpError(400, "سند بدون قلم قابل نهایی‌سازی نیست.");
-      }
-
-      const direction = IN_TYPES.has(document.document_type)
-        ? 1
-        : -1;
-
-      for (const item of items) {
-        const baseQuantity = Number(item.base_quantity);
-
-        if (!Number.isFinite(baseQuantity) || baseQuantity <= 0) {
-          throw httpError(400, "مقدار پایه یکی از اقلام سند معتبر نیست.");
-        }
-
-        const batch = await validateBatch(
-          client,
-          document.warehouse_id,
-          item.ingredient_id,
-          item.batch_id
-        );
-
-        let stockStatus = "available";
-
-        if (direction > 0) {
-          if (batch && batch.quality_status === "rejected") {
-            throw httpError(409, "ثبت کالای دارای بچ ردشده مجاز نیست.");
-          }
-
-          if (
-            batch &&
-            batch.quality_status !== "approved"
-          ) {
-            stockStatus = "quarantine";
-          }
-        } else {
-          stockStatus = "available";
-
-          if (batch && batch.quality_status !== "approved") {
-            throw httpError(409, "خروج از بچ تأییدنشده مجاز نیست.");
-          }
-
-          const balance = await getAvailableBalance(
-            client,
-            document.warehouse_id,
-            item.ingredient_id,
-            item.batch_id,
-            "available"
-          );
-
-          if (balance < baseQuantity) {
-            throw httpError(
-              409,
-              `موجودی قابل مصرف ماده اولیه ${item.ingredient_id} کافی نیست. موجودی: ${balance}`
-            );
-          }
-        }
-
-        const transactionId = await nextId(
-          client,
-          "warehouse_transactions"
-        );
-
-        await client.query(
-          `INSERT INTO warehouse_transactions (
-             id,
-             warehouse_id,
-             document_id,
-             document_item_id,
-             ingredient_id,
-             batch_id,
-             transaction_type,
-             stock_status,
-             quantity_delta_base,
-             description
-           )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-          [
-            transactionId,
-            document.warehouse_id,
-            documentId,
-            item.id,
-            item.ingredient_id,
-            item.batch_id,
-            document.document_type,
-            stockStatus,
-            direction * baseQuantity,
-            item.description
-          ]
-        );
-      }
-
-      const posted = await client.query(
-        `UPDATE warehouse_documents
-            SET status = 'posted',
-                posted_at = NOW()
-          WHERE id = $1
-          RETURNING *`,
-        [documentId]
-      );
-
-      await client.query("COMMIT");
-
-      return {
-        status: "success",
-        message: "سند با موفقیت نهایی شد و گردش موجودی ثبت گردید.",
-        document: posted.rows[0]
-      };
-    } catch (error) {
-      await client.query("ROLLBACK");
-
-      return reply.code(error.statusCode || 500).send({
-        status: "error",
-        message: error.message || "خطا در نهایی‌سازی سند"
-      });
-    } finally {
-      client.release();
-    }
-  });
-
-  // ابطال سند پیش‌نویس
   app.post(
-    "/api/warehouse-documents/:documentId/void",
+    "/api/warehouses/:warehouseId/documents",
     async (request, reply) => {
       const client = await pool.connect();
+      let inTransaction = false;
 
       try {
         const user = requireUser(request);
-        const documentId = positiveId(request.params.documentId);
+        const warehouseId = positiveId(
+          request.params.warehouseId
+        );
+
+        if (!warehouseId) {
+          throw httpError(400, "شناسه انبار معتبر نیست.");
+        }
+
+        await client.query("BEGIN");
+        inTransaction = true;
+
+        await assertWarehouseAccess(
+          client,
+          user,
+          warehouseId,
+          "draft"
+        );
+
+        const body = request.body || {};
+        const documentType = String(
+          body.document_type || ""
+        );
+
+        if (!DOCUMENT_TYPES.has(documentType)) {
+          throw httpError(400, "نوع سند معتبر نیست.");
+        }
+
+        const documentNumber = optionalText(
+          body.document_number
+        );
+
+        if (!documentNumber) {
+          throw httpError(400, "شماره سند الزامی است.");
+        }
+
+        const documentId = await nextId(
+          client,
+          "warehouse_documents"
+        );
+
+        const result = await client.query(
+          `INSERT INTO warehouse_documents (
+             id,
+             warehouse_id,
+             document_number,
+             document_type,
+             document_date,
+             status,
+             reference_number,
+             description
+           )
+           VALUES (
+             $1,
+             $2,
+             $3,
+             $4,
+             COALESCE($5::date, CURRENT_DATE),
+             'draft',
+             $6,
+             $7
+           )
+           RETURNING *`,
+          [
+            documentId,
+            warehouseId,
+            documentNumber,
+            documentType,
+            body.document_date || null,
+            optionalText(body.reference_number),
+            optionalText(body.description)
+          ]
+        );
+
+        await client.query("COMMIT");
+        inTransaction = false;
+
+        return {
+          status: "success",
+          document: result.rows[0]
+        };
+      } catch (error) {
+        await rollbackIfNeeded(client, inTransaction);
+
+        return reply.code(
+          error.statusCode ||
+          (error.code === "23505" ? 409 : 500)
+        ).send({
+          status: "error",
+          message: error.code === "23505"
+            ? "شماره سند در این انبار قبلاً ثبت شده است."
+            : error.message || "خطا در ایجاد سند"
+        });
+      } finally {
+        client.release();
+      }
+    }
+  );
+
+  // افزودن قلم به سند پیش‌نویس
+  app.post(
+    "/api/warehouse-documents/:documentId/items",
+    async (request, reply) => {
+      const client = await pool.connect();
+      let inTransaction = false;
+
+      try {
+        const user = requireUser(request);
+        const documentId = positiveId(
+          request.params.documentId
+        );
 
         if (!documentId) {
           throw httpError(400, "شناسه سند معتبر نیست.");
         }
 
         await client.query("BEGIN");
+        inTransaction = true;
+
+        const docResult = await client.query(
+          `SELECT *
+             FROM warehouse_documents
+            WHERE id = $1
+            FOR UPDATE`,
+          [documentId]
+        );
+
+        if (!docResult.rowCount) {
+          throw httpError(404, "سند معتبر نیست.");
+        }
+
+        const document = docResult.rows[0];
+
+        await assertWarehouseAccess(
+          client,
+          user,
+          document.warehouse_id,
+          "draft"
+        );
+
+        if (document.status !== "draft") {
+          throw httpError(
+            409,
+            "فقط به سند پیش‌نویس می‌توان قلم اضافه کرد."
+          );
+        }
+
+        const body = request.body || {};
+        const ingredientId = positiveId(body.ingredient_id);
+
+        if (!ingredientId) {
+          throw httpError(400, "ماده اولیه معتبر نیست.");
+        }
+
+        const quantity = positiveNumber(
+          body.quantity,
+          "مقدار"
+        );
+
+        const unitName = optionalText(body.unit_name);
+
+        if (!unitName) {
+          throw httpError(400, "واحد کالا الزامی است.");
+        }
+
+        const ingredientResult = await client.query(
+          `SELECT id
+             FROM ingredients
+            WHERE id = $1
+              AND project_id = (
+                SELECT project_id
+                  FROM warehouses
+                 WHERE id = $2
+              )
+              AND is_active = TRUE`,
+          [ingredientId, document.warehouse_id]
+        );
+
+        if (!ingredientResult.rowCount) {
+          throw httpError(
+            400,
+            "این ماده اولیه متعلق به پروژه انبار نیست."
+          );
+        }
+
+        const conversion = await resolveConversion(
+          client,
+          ingredientId,
+          unitName,
+          body.conversion_factor
+        );
+
+        const baseQuantity = quantity * conversion.factor;
+
+        if (
+          !Number.isFinite(baseQuantity) ||
+          baseQuantity <= 0
+        ) {
+          throw httpError(
+            400,
+            "مقدار پایه معتبر نیست."
+          );
+        }
+
+        const batch = await validateBatch(
+          client,
+          document.warehouse_id,
+          ingredientId,
+          body.batch_id
+        );
+
+        if (
+          OUT_TYPES.has(document.document_type) &&
+          batch &&
+          batch.quality_status !== "approved"
+        ) {
+          throw httpError(
+            409,
+            "از بچ تأییدنشده نمی‌توان حواله صادر کرد."
+          );
+        }
+
+        const unitPrice =
+          body.unit_price === undefined ||
+          body.unit_price === null ||
+          body.unit_price === ""
+            ? null
+            : Number(body.unit_price);
+
+        if (
+          unitPrice !== null &&
+          (!Number.isFinite(unitPrice) || unitPrice < 0)
+        ) {
+          throw httpError(400, "قیمت واحد معتبر نیست.");
+        }
+
+        const itemId = await nextId(
+          client,
+          "warehouse_document_items"
+        );
+
+        const result = await client.query(
+          `INSERT INTO warehouse_document_items (
+             id,
+             document_id,
+             ingredient_id,
+             batch_id,
+             quantity,
+             unit_name,
+             conversion_factor,
+             base_quantity,
+             unit_price,
+             description
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+           RETURNING *`,
+          [
+            itemId,
+            documentId,
+            ingredientId,
+            batch ? batch.id : null,
+            quantity,
+            unitName,
+            conversion.factor,
+            baseQuantity,
+            unitPrice,
+            optionalText(body.description)
+          ]
+        );
+
+        await client.query("COMMIT");
+        inTransaction = false;
+
+        return {
+          status: "success",
+          item: result.rows[0]
+        };
+      } catch (error) {
+        await rollbackIfNeeded(client, inTransaction);
+
+        return reply.code(error.statusCode || 500).send({
+          status: "error",
+          message: error.message ||
+            "خطا در افزودن قلم سند"
+        });
+      } finally {
+        client.release();
+      }
+    }
+  );
+    // نهایی‌سازی سند و ثبت گردش موجودی
+  app.post(
+    "/api/warehouse-documents/:documentId/post",
+    async (request, reply) => {
+      const client = await pool.connect();
+      let inTransaction = false;
+
+      try {
+        const user = requireUser(request);
+        const documentId = positiveId(
+          request.params.documentId
+        );
+
+        if (!documentId) {
+          throw httpError(400, "شناسه سند معتبر نیست.");
+        }
+
+        await client.query("BEGIN");
+        inTransaction = true;
+
+        const docResult = await client.query(
+          `SELECT *
+             FROM warehouse_documents
+            WHERE id = $1
+            FOR UPDATE`,
+          [documentId]
+        );
+
+        if (!docResult.rowCount) {
+          throw httpError(404, "سند پیدا نشد.");
+        }
+
+        const document = docResult.rows[0];
+
+        await assertWarehouseAccess(
+          client,
+          user,
+          document.warehouse_id,
+          "finalize"
+        );
+
+        if (document.status !== "draft") {
+          throw httpError(
+            409,
+            "این سند قبلاً نهایی شده یا قابل نهایی‌سازی نیست."
+          );
+        }
+
+        // قفل انبار برای جلوگیری از ثبت هم‌زمان خروجی بیش از موجودی
+        await client.query(
+          `SELECT id
+             FROM warehouses
+            WHERE id = $1
+            FOR UPDATE`,
+          [document.warehouse_id]
+        );
+
+        const itemsResult = await client.query(
+          `SELECT *
+             FROM warehouse_document_items
+            WHERE document_id = $1
+            ORDER BY id
+            FOR UPDATE`,
+          [documentId]
+        );
+
+        const items = itemsResult.rows;
+
+        if (!items.length) {
+          throw httpError(
+            400,
+            "سند بدون قلم قابل نهایی‌سازی نیست."
+          );
+        }
+
+        const direction = IN_TYPES.has(
+          document.document_type
+        ) ? 1 : -1;
+
+        for (const item of items) {
+          const baseQuantity = Number(item.base_quantity);
+
+          if (
+            !Number.isFinite(baseQuantity) ||
+            baseQuantity <= 0
+          ) {
+            throw httpError(
+              400,
+              "مقدار پایه یکی از اقلام سند معتبر نیست."
+            );
+          }
+
+          const batch = await validateBatch(
+            client,
+            document.warehouse_id,
+            item.ingredient_id,
+            item.batch_id
+          );
+
+          let stockStatus = "available";
+
+          if (direction > 0) {
+            if (
+              batch &&
+              batch.quality_status === "rejected"
+            ) {
+              throw httpError(
+                409,
+                "ثبت کالای دارای بچ ردشده مجاز نیست."
+              );
+            }
+
+            if (
+              batch &&
+              batch.quality_status !== "approved"
+            ) {
+              stockStatus = "quarantine";
+            }
+          } else {
+            stockStatus = "available";
+
+            if (
+              batch &&
+              batch.quality_status !== "approved"
+            ) {
+              throw httpError(
+                409,
+                "خروج از بچ تأییدنشده مجاز نیست."
+              );
+            }
+
+            const balance = await getAvailableBalance(
+              client,
+              document.warehouse_id,
+              item.ingredient_id,
+              item.batch_id,
+              "available"
+            );
+
+            if (balance < baseQuantity) {
+              throw httpError(
+                409,
+                `موجودی قابل مصرف ماده اولیه ${item.ingredient_id} کافی نیست. موجودی: ${balance}`
+              );
+            }
+          }
+
+          const transactionId = await nextId(
+            client,
+            "warehouse_transactions"
+          );
+
+          await client.query(
+            `INSERT INTO warehouse_transactions (
+               id,
+               warehouse_id,
+               document_id,
+               document_item_id,
+               ingredient_id,
+               batch_id,
+               transaction_type,
+               stock_status,
+               quantity_delta_base,
+               description
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+            [
+              transactionId,
+              document.warehouse_id,
+              documentId,
+              item.id,
+              item.ingredient_id,
+              item.batch_id,
+              document.document_type,
+              stockStatus,
+              direction * baseQuantity,
+              item.description
+            ]
+          );
+        }
+
+        const posted = await client.query(
+          `UPDATE warehouse_documents
+              SET status = 'posted',
+                  posted_at = NOW()
+            WHERE id = $1
+            RETURNING *`,
+          [documentId]
+        );
+
+        await client.query("COMMIT");
+        inTransaction = false;
+
+        return {
+          status: "success",
+          message: "سند با موفقیت نهایی شد و گردش موجودی ثبت گردید.",
+          document: posted.rows[0]
+        };
+      } catch (error) {
+        await rollbackIfNeeded(client, inTransaction);
+
+        return reply.code(error.statusCode || 500).send({
+          status: "error",
+          message: error.message ||
+            "خطا در نهایی‌سازی سند"
+        });
+      } finally {
+        client.release();
+      }
+    }
+  );
+
+  // ابطال سند پیش‌نویس
+  app.post(
+    "/api/warehouse-documents/:documentId/void",
+    async (request, reply) => {
+      const client = await pool.connect();
+      let inTransaction = false;
+
+      try {
+        const user = requireUser(request);
+        const documentId = positiveId(
+          request.params.documentId
+        );
+
+        if (!documentId) {
+          throw httpError(400, "شناسه سند معتبر نیست.");
+        }
+
+        await client.query("BEGIN");
+        inTransaction = true;
 
         const result = await client.query(
           `SELECT *
@@ -1021,8 +1229,8 @@ if (
           client,
           user,
           document.warehouse_id,
-        "finalize"
-      );
+          "finalize"
+        );
 
         if (document.status !== "draft") {
           throw httpError(
@@ -1040,6 +1248,7 @@ if (
         );
 
         await client.query("COMMIT");
+        inTransaction = false;
 
         return {
           status: "success",
@@ -1047,11 +1256,273 @@ if (
           document: updated.rows[0]
         };
       } catch (error) {
-        await client.query("ROLLBACK");
+        await rollbackIfNeeded(client, inTransaction);
 
         return reply.code(error.statusCode || 500).send({
           status: "error",
-          message: error.message || "خطا در ابطال سند"
+          message: error.message ||
+            "خطا در ابطال سند"
+        });
+      } finally {
+        client.release();
+      }
+    }
+  );
+    // دریافت تنظیمات نقطه سفارش مواد اولیه یک انبار
+  app.get(
+    "/api/warehouses/:warehouseId/reorder-settings",
+    async (request, reply) => {
+      const client = await pool.connect();
+
+      try {
+        const user = requireUser(request);
+        const warehouseId = positiveId(
+          request.params.warehouseId
+        );
+
+        if (!warehouseId) {
+          throw httpError(400, "شناسه انبار معتبر نیست.");
+        }
+
+        await assertWarehouseAccess(
+          client,
+          user,
+          warehouseId,
+          "read"
+        );
+
+        const result = await client.query(
+          `SELECT
+             i.id AS ingredient_id,
+             i.ingredient_code,
+             i.ingredient_name,
+             s.base_unit,
+             s.unit_status,
+             s.forecast_enabled,
+             COALESCE(r.reorder_point, 0) AS reorder_point,
+             COALESCE(r.safety_stock_percent, 5) AS safety_stock_percent
+           FROM warehouses w
+           JOIN ingredients i
+             ON i.project_id = w.project_id
+            AND i.is_active = TRUE
+           LEFT JOIN warehouse_ingredient_settings s
+             ON s.ingredient_id = i.id
+           LEFT JOIN warehouse_reorder_settings r
+             ON r.warehouse_id = w.id
+            AND r.ingredient_id = i.id
+           WHERE w.id = $1
+           ORDER BY i.ingredient_name`,
+          [warehouseId]
+        );
+
+        return {
+          status: "success",
+          warehouse_id: warehouseId,
+          total: result.rowCount,
+          settings: result.rows
+        };
+      } catch (error) {
+        return reply.code(error.statusCode || 500).send({
+          status: "error",
+          message: error.message ||
+            "خطا در دریافت تنظیمات نقطه سفارش"
+        });
+      } finally {
+        client.release();
+      }
+    }
+  );
+
+  // ثبت و ویرایش گروهی نقطه سفارش مواد اولیه
+  app.put(
+    "/api/warehouses/:warehouseId/reorder-settings",
+    async (request, reply) => {
+      const client = await pool.connect();
+      let inTransaction = false;
+
+      try {
+        const user = requireUser(request);
+        const warehouseId = positiveId(
+          request.params.warehouseId
+        );
+
+        if (!warehouseId) {
+          throw httpError(400, "شناسه انبار معتبر نیست.");
+        }
+
+        const body = request.body || {};
+        const settings = body.settings;
+
+        if (!Array.isArray(settings) || settings.length === 0) {
+          throw httpError(
+            400,
+            "فهرست تنظیمات برای ثبت ارسال نشده است."
+          );
+        }
+
+        if (settings.length > 500) {
+          throw httpError(
+            400,
+            "تعداد ردیف‌های ارسالی بیش از حد مجاز است."
+          );
+        }
+
+        const normalized = settings.map((item) => {
+          const ingredientId = positiveId(item.ingredient_id);
+
+          if (
+            item.reorder_point === null ||
+            item.reorder_point === undefined ||
+            String(item.reorder_point).trim() === "" ||
+            item.safety_stock_percent === null ||
+            item.safety_stock_percent === undefined ||
+            String(item.safety_stock_percent).trim() === ""
+          ) {
+            throw httpError(
+              400,
+              "نقطه سفارش و درصد ذخیره احتیاطی باید مقدار داشته باشند."
+            );
+          }
+
+          const reorderPoint = Number(item.reorder_point);
+          const safetyPercent = Number(
+            item.safety_stock_percent
+          );
+
+          if (!ingredientId) {
+            throw httpError(
+              400,
+              "شناسه یکی از مواد اولیه معتبر نیست."
+            );
+          }
+
+          if (
+            !Number.isFinite(reorderPoint) ||
+            reorderPoint < 0
+          ) {
+            throw httpError(
+              400,
+              `نقطه سفارش ماده ${ingredientId} معتبر نیست.`
+            );
+          }
+
+          if (
+            !Number.isFinite(safetyPercent) ||
+            safetyPercent < 0 ||
+            safetyPercent > 100
+          ) {
+            throw httpError(
+              400,
+              `درصد ذخیره احتیاطی ماده ${ingredientId} باید بین صفر تا ۱۰۰ باشد.`
+            );
+          }
+
+          return {
+            ingredientId,
+            reorderPoint,
+            safetyPercent
+          };
+        });
+
+        const ingredientIds = normalized.map(
+          (item) => item.ingredientId
+        );
+
+        if (
+          new Set(ingredientIds).size !== ingredientIds.length
+        ) {
+          throw httpError(
+            400,
+            "یک ماده اولیه در فهرست ارسالی تکرار شده است."
+          );
+        }
+
+        await client.query("BEGIN");
+        inTransaction = true;
+
+        await assertWarehouseAccess(
+          client,
+          user,
+          warehouseId,
+          "draft"
+        );
+
+        // کنترل تعلق مواد به پروژه انبار
+        const validation = await client.query(
+          `SELECT i.id
+             FROM warehouses w
+             JOIN ingredients i
+               ON i.project_id = w.project_id
+              AND i.is_active = TRUE
+            WHERE w.id = $1
+              AND i.id = ANY($2::bigint[])
+            FOR UPDATE OF i`,
+          [warehouseId, ingredientIds]
+        );
+
+        if (validation.rowCount !== normalized.length) {
+          throw httpError(
+            400,
+            "یک یا چند ماده اولیه غیرفعال یا متعلق به پروژه این انبار نیستند."
+          );
+        }
+
+        // ثبت نقطه سفارش برای همه مواد فعال مجاز است؛
+        // اعتبار واحد پایه فقط هنگام محاسبات مصرف و پیش‌بینی کنترل می‌شود.
+
+        const saved = [];
+
+        for (const item of normalized) {
+          const result = await client.query(
+            `INSERT INTO warehouse_reorder_settings (
+               warehouse_id,
+               ingredient_id,
+               reorder_point,
+               safety_stock_percent
+             )
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (warehouse_id, ingredient_id)
+             DO UPDATE SET
+               reorder_point = EXCLUDED.reorder_point,
+               safety_stock_percent = EXCLUDED.safety_stock_percent,
+               updated_at = NOW()
+             RETURNING
+               id,
+               warehouse_id,
+               ingredient_id,
+               reorder_point,
+               safety_stock_percent,
+               updated_at`,
+            [
+              warehouseId,
+              item.ingredientId,
+              item.reorderPoint,
+              item.safetyPercent
+            ]
+          );
+
+          saved.push(result.rows[0]);
+        }
+
+        await client.query("COMMIT");
+        inTransaction = false;
+
+        return {
+          status: "success",
+          message: "تنظیمات نقطه سفارش با موفقیت ذخیره شد.",
+          saved_count: saved.length,
+          settings: saved
+        };
+      } catch (error) {
+        await rollbackIfNeeded(client, inTransaction);
+
+        return reply.code(
+          error.statusCode ||
+          (error.code === "23505" ? 409 : 500)
+        ).send({
+          status: "error",
+          message: error.message ||
+            "خطا در ثبت تنظیمات نقطه سفارش"
         });
       } finally {
         client.release();
@@ -1067,10 +1538,15 @@ if (
 
       try {
         const user = requireUser(request);
-        const ingredientId = positiveId(request.params.ingredientId);
+        const ingredientId = positiveId(
+          request.params.ingredientId
+        );
 
         if (!ingredientId) {
-          throw httpError(400, "شناسه ماده اولیه معتبر نیست.");
+          throw httpError(
+            400,
+            "شناسه ماده اولیه معتبر نیست."
+          );
         }
 
         const ingredient = await client.query(
@@ -1082,26 +1558,35 @@ if (
         );
 
         if (!ingredient.rowCount) {
-          throw httpError(404, "ماده اولیه پیدا نشد.");
+          throw httpError(
+            404,
+            "ماده اولیه پیدا نشد."
+          );
         }
 
         const role = String(user.role_code).toUpperCase();
-if (
-  ![
-    "SYSTEM_ADMIN",
-    "PROJECT_MANAGER",
-    "WAREHOUSE_OPERATOR",
-    "CENTER_OPERATOR",
-    "SUPERVISOR"
-  ].includes(role)
-) {
-  throw httpError(403, "نقش کاربری مجاز نیست.");
-}
+
+        if (
+          ![
+            "SYSTEM_ADMIN",
+            "PROJECT_MANAGER",
+            "WAREHOUSE_OPERATOR",
+            "CENTER_OPERATOR",
+            "SUPERVISOR"
+          ].includes(role)
+        ) {
+          throw httpError(403, "نقش کاربری مجاز نیست.");
+        }
+
         if (
           role === "PROJECT_MANAGER" &&
-          Number(user.project_id) !== Number(ingredient.rows[0].project_id)
+          Number(user.project_id) !==
+            Number(ingredient.rows[0].project_id)
         ) {
-          throw httpError(403, "به این ماده اولیه دسترسی ندارید.");
+          throw httpError(
+            403,
+            "به این ماده اولیه دسترسی ندارید."
+          );
         }
 
         if (
@@ -1124,7 +1609,10 @@ if (
           );
 
           if (!access.rowCount) {
-            throw httpError(403, "به این ماده اولیه دسترسی ندارید.");
+            throw httpError(
+              403,
+              "به این ماده اولیه دسترسی ندارید."
+            );
           }
         }
 
@@ -1156,7 +1644,8 @@ if (
       } catch (error) {
         return reply.code(error.statusCode || 500).send({
           status: "error",
-          message: error.message || "خطا در دریافت تبدیل واحدها"
+          message: error.message ||
+            "خطا در دریافت تبدیل واحدها"
         });
       } finally {
         client.release();
