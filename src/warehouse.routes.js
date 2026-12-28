@@ -583,7 +583,9 @@ if (rawCenterId !== undefined && rawCenterId !== "" && !centerId) {
              d.warehouse_id,
              d.document_number,
              d.document_type,
+             d.meal_type,
              d.document_date,
+             
              d.status,
              d.distribution_id,
              d.reference_number,
@@ -681,113 +683,140 @@ if (rawCenterId !== undefined && rawCenterId !== "" && !centerId) {
     }
   );
 
-  // ایجاد پیش‌نویس سند انبار
-  app.post(
-    "/api/warehouses/:warehouseId/documents",
-    async (request, reply) => {
-      const client = await pool.connect();
-      let inTransaction = false;
+ // ایجاد پیش‌نویس سند انبار
+app.post(
+  "/api/warehouses/:warehouseId/documents",
+  async (request, reply) => {
+    const client = await pool.connect();
+    let inTransaction = false;
 
-      try {
-        const user = requireUser(request);
-        const warehouseId = positiveId(
-          request.params.warehouseId
-        );
+    try {
+      const user = requireUser(request);
+      const warehouseId = positiveId(
+        request.params.warehouseId
+      );
 
-        if (!warehouseId) {
-          throw httpError(400, "شناسه انبار معتبر نیست.");
+      if (!warehouseId) {
+        throw httpError(400, "شناسه انبار معتبر نیست.");
+      }
+
+      await client.query("BEGIN");
+      inTransaction = true;
+
+      await assertWarehouseAccess(
+        client,
+        user,
+        warehouseId,
+        "draft"
+      );
+
+      const body = request.body || {};
+
+      const documentType = String(
+        body.document_type || ""
+      ).trim();
+
+      if (!DOCUMENT_TYPES.has(documentType)) {
+        throw httpError(400, "نوع سند معتبر نیست.");
+      }
+
+      // تعیین وعده غذایی برای حواله خروج
+      let mealType = null;
+
+      if (documentType === "issue") {
+        mealType = String(
+          body.meal_type || ""
+        ).trim().toLowerCase();
+
+        if (!["lunch", "dinner"].includes(mealType)) {
+          throw httpError(
+            400,
+            "برای حواله خروج، انتخاب وعده ناهار یا شام الزامی است."
+          );
         }
+      }
 
-        await client.query("BEGIN");
-        inTransaction = true;
+      const documentNumber = optionalText(
+        body.document_number
+      );
 
-        await assertWarehouseAccess(
-          client,
-          user,
+      if (!documentNumber) {
+        throw httpError(400, "شماره سند الزامی است.");
+      }
+
+      const documentId = await nextId(
+        client,
+        "warehouse_documents"
+      );
+
+      const result = await client.query(
+        `INSERT INTO warehouse_documents (
+           id,
+           warehouse_id,
+           document_number,
+           document_type,
+           document_date,
+           status,
+           reference_number,
+           description,
+           meal_type
+         )
+         VALUES (
+           $1,
+           $2,
+           $3,
+           $4,
+           COALESCE($5::date, CURRENT_DATE),
+           'draft',
+           $6,
+           $7,
+           $8
+         )
+         RETURNING *`,
+        [
+          documentId,
           warehouseId,
-          "draft"
-        );
+          documentNumber,
+          documentType,
+          body.document_date || null,
+          optionalText(body.reference_number),
+          optionalText(body.description),
+          mealType
+        ]
+      );
 
-        const body = request.body || {};
-        const documentType = String(
-          body.document_type || ""
-        );
+      await client.query("COMMIT");
+      inTransaction = false;
 
-        if (!DOCUMENT_TYPES.has(documentType)) {
-          throw httpError(400, "نوع سند معتبر نیست.");
-        }
+      return {
+        status: "success",
+        document: result.rows[0]
+      };
 
-        const documentNumber = optionalText(
-          body.document_number
-        );
+    } catch (error) {
+      await rollbackIfNeeded(client, inTransaction);
 
-        if (!documentNumber) {
-          throw httpError(400, "شماره سند الزامی است.");
-        }
+      const isMealDuplicate =
+        error.code === "23505" &&
+        error.constraint === "ux_warehouse_issue_daily_meal";
 
-        const documentId = await nextId(
-          client,
-          "warehouse_documents"
-        );
-
-        const result = await client.query(
-          `INSERT INTO warehouse_documents (
-             id,
-             warehouse_id,
-             document_number,
-             document_type,
-             document_date,
-             status,
-             reference_number,
-             description
-           )
-           VALUES (
-             $1,
-             $2,
-             $3,
-             $4,
-             COALESCE($5::date, CURRENT_DATE),
-             'draft',
-             $6,
-             $7
-           )
-           RETURNING *`,
-          [
-            documentId,
-            warehouseId,
-            documentNumber,
-            documentType,
-            body.document_date || null,
-            optionalText(body.reference_number),
-            optionalText(body.description)
-          ]
-        );
-
-        await client.query("COMMIT");
-        inTransaction = false;
-
-        return {
-          status: "success",
-          document: result.rows[0]
-        };
-      } catch (error) {
-        await rollbackIfNeeded(client, inTransaction);
-
-        return reply.code(
-          error.statusCode ||
-          (error.code === "23505" ? 409 : 500)
-        ).send({
-          status: "error",
-          message: error.code === "23505"
+      return reply.code(
+        error.statusCode ||
+        (error.code === "23505" ? 409 : 500)
+      ).send({
+        status: "error",
+        message: isMealDuplicate
+          ? "برای این انبار، در این تاریخ، حواله این وعده قبلاً ثبت شده است."
+          : error.code === "23505"
             ? "شماره سند در این انبار قبلاً ثبت شده است."
             : error.message || "خطا در ایجاد سند"
-        });
-      } finally {
-        client.release();
-      }
-    }
-  );
+      });
 
+    } finally {
+      client.release();
+    }
+  }
+);
   // افزودن قلم به سند پیش‌نویس
   app.post(
     "/api/warehouse-documents/:documentId/items",
