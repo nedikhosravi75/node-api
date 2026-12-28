@@ -1,12 +1,9 @@
+
 /**
  * Atyieh Catering - Operations API
  *
  * Forecast and daily consumption calculations.
  * This module is read-only: it does not create documents or change stock.
- *
- * Register in server.js:
- *   import { registerOperationsRoutes } from "./operations.routes.js";
- *   await registerOperationsRoutes(app, pool);
  */
 
 const parseId = (value) => {
@@ -18,6 +15,9 @@ const validDate = (value) =>
   typeof value === "string" &&
   /^\d{4}-\d{2}-\d{2}$/.test(value) &&
   !Number.isNaN(Date.parse(`${value}T00:00:00Z`));
+
+const validMealType = (value) =>
+  ["lunch", "dinner"].includes(value);
 
 const sendError = (reply, statusCode, message) =>
   reply.code(statusCode).send({ status: "error", message });
@@ -115,13 +115,20 @@ async function getAccessibleWarehouse(pool, request, warehouseId) {
 }
 
 /**
- * Returns recipe-based standard quantities for finalized food distributions
- * on one date. Quantities are converted to each ingredient's verified base unit.
+ * Standard quantities for one meal period.
+ *
+ * lunch = lunch + lunch_type_2
+ * dinner = dinner
  */
-async function getDailyStandard(pool, warehouse, date) {
+async function getDailyStandard(pool, warehouse, date, mealType) {
+  if (!validMealType(mealType)) {
+    throw new Error("وعده غذایی معتبر نیست.");
+  }
+
   const result = await pool.query(
     `SELECT
        fd.id AS distribution_id,
+       fd.meal_type,
        fd.food_id,
        f.food_name,
        fd.distributed_portions,
@@ -158,9 +165,14 @@ async function getDailyStandard(pool, warehouse, date) {
        AND fd.center_id = $2
        AND fd.distribution_date = $3
        AND fd.status = 'final'
+       AND (
+         ($4 = 'lunch' AND fd.meal_type IN ('lunch', 'lunch_type_2'))
+         OR
+         ($4 = 'dinner' AND fd.meal_type = 'dinner')
+       )
        AND f.is_active = true
      ORDER BY f.food_name, i.ingredient_name`,
-    [warehouse.project_id, warehouse.center_id, date]
+    [warehouse.project_id, warehouse.center_id, date, mealType]
   );
 
   const totals = new Map();
@@ -171,51 +183,51 @@ async function getDailyStandard(pool, warehouse, date) {
     const portions = numberOf(row.distributed_portions);
 
     if (!row.ingredient_id) {
-      const key = `${row.food_id}`;
-
-      const current = missingAnalysis.get(key) ?? {
+      missingAnalysis.set(`${row.food_id}`, {
         food_id: Number(row.food_id),
         food_name: row.food_name,
         reason: "برای این غذا هیچ ردیفی در آنالیز مواد اولیه ثبت نشده است.",
-      };
+      });
 
-      missingAnalysis.set(key, current);
       continue;
     }
 
     const standardAmount = numberOf(row.standard_amount);
 
     if (standardAmount <= 0) {
-      const key = `${row.food_id}:${row.ingredient_id}`;
-
-      missingAnalysis.set(key, {
-        food_id: Number(row.food_id),
-        food_name: row.food_name,
-        ingredient_id: Number(row.ingredient_id),
-        ingredient_name: row.ingredient_name,
-        reason: "مقدار در آنالیز وارد نشده است.",
-      });
+      missingAnalysis.set(
+        `${row.food_id}:${row.ingredient_id}`,
+        {
+          food_id: Number(row.food_id),
+          food_name: row.food_name,
+          ingredient_id: Number(row.ingredient_id),
+          ingredient_name: row.ingredient_name,
+          reason: "مقدار در آنالیز وارد نشده است.",
+        }
+      );
 
       continue;
     }
 
     if (
+      row.forecast_enabled !== true ||
       !row.base_unit ||
       row.unit_status !== "verified" ||
       row.conversion_factor == null
     ) {
-      const key = `${row.ingredient_id}`;
-
-      missingConversions.set(key, {
+      missingConversions.set(`${row.ingredient_id}`, {
         ingredient_id: Number(row.ingredient_id),
         ingredient_name: row.ingredient_name,
         recipe_unit: row.recipe_unit,
         base_unit: row.base_unit,
-        reason: !row.base_unit
-          ? "واحد پایه تعریف نشده است."
-          : row.unit_status !== "verified"
-            ? "واحد پایه هنوز تأیید نشده است."
-            : "تبدیل واحد تأییدشده برای واحد آنالیز وجود ندارد.",
+        reason:
+          row.forecast_enabled !== true
+            ? "محاسبه برای این ماده فعال نیست."
+            : !row.base_unit
+              ? "واحد پایه تعریف نشده است."
+              : row.unit_status !== "verified"
+                ? "واحد پایه هنوز تأیید نشده است."
+                : "تبدیل واحد تأییدشده برای واحد آنالیز وجود ندارد.",
       });
 
       continue;
@@ -236,7 +248,6 @@ async function getDailyStandard(pool, warehouse, date) {
     };
 
     current.standard_quantity += baseQuantity;
-
     totals.set(ingredientId, current);
   }
 
@@ -251,7 +262,16 @@ async function getDailyStandard(pool, warehouse, date) {
   };
 }
 
-async function getPostedIssueTotals(pool, warehouseId, date) {
+async function getPostedIssueTotals(
+  pool,
+  warehouseId,
+  date,
+  mealType
+) {
+  if (!validMealType(mealType)) {
+    throw new Error("وعده غذایی معتبر نیست.");
+  }
+
   const result = await pool.query(
     `SELECT
        wdi.ingredient_id,
@@ -268,13 +288,14 @@ async function getPostedIssueTotals(pool, warehouseId, date) {
      WHERE wd.warehouse_id = $1
        AND wd.document_type = 'issue'
        AND wd.document_date = $2
+       AND wd.meal_type = $3
        AND wd.status = 'posted'
      GROUP BY
        wdi.ingredient_id,
        i.ingredient_name,
        wis.base_unit
      ORDER BY i.ingredient_name`,
-    [warehouseId, date]
+    [warehouseId, date, mealType]
   );
 
   return result.rows;
@@ -321,7 +342,6 @@ export async function registerOperationsRoutes(app, pool) {
   app.get("/api/operations/forecast", async (request, reply) => {
     try {
       const warehouseId = parseId(request.query?.warehouse_id);
-
       const from = request.query?.from;
       const to = request.query?.to;
 
@@ -408,7 +428,6 @@ export async function registerOperationsRoutes(app, pool) {
       const incomplete = new Map();
 
       for (const row of recipeResult.rows) {
-
         if (!row.ingredient_id) {
           incomplete.set(`food:${row.food_id}`, {
             food_id: Number(row.food_id),
@@ -445,7 +464,6 @@ export async function registerOperationsRoutes(app, pool) {
           incomplete.set(`ingredient:${row.ingredient_id}`, {
             ingredient_id: Number(row.ingredient_id),
             ingredient_name: row.ingredient_name,
-
             reason:
               row.forecast_enabled !== true
                 ? "پیش‌بینی برای این ماده فعال نیست."
@@ -474,7 +492,6 @@ export async function registerOperationsRoutes(app, pool) {
         };
 
         current.standard_quantity += quantity;
-
         required.set(id, current);
       }
 
@@ -486,19 +503,13 @@ export async function registerOperationsRoutes(app, pool) {
         )
         .map((item) => {
           const withBuffer = item.standard_quantity * 1.10;
-
-          const available =
-            stock.get(item.ingredient_id) ?? 0;
+          const available = stock.get(item.ingredient_id) ?? 0;
 
           return {
             ...item,
-
             safety_buffer_percent: 10,
-
             required_with_buffer: withBuffer,
-
             available_stock: available,
-
             procurement_shortfall: Math.max(
               0,
               withBuffer - available
@@ -508,20 +519,11 @@ export async function registerOperationsRoutes(app, pool) {
 
       return {
         status: "success",
-
         warehouse,
-
-        period: {
-          from,
-          to,
-        },
-
+        period: { from, to },
         safety_buffer_percent: 10,
-
         count: lines.length,
-
         lines,
-
         incomplete_analysis: [...incomplete.values()],
       };
 
@@ -549,6 +551,7 @@ export async function registerOperationsRoutes(app, pool) {
         );
 
         const date = request.query?.date;
+        const mealType = request.query?.meal_type;
 
         if (!warehouseId) {
           return sendError(
@@ -563,6 +566,14 @@ export async function registerOperationsRoutes(app, pool) {
             reply,
             400,
             "تاریخ معتبر نیست."
+          );
+        }
+
+        if (!validMealType(mealType)) {
+          return sendError(
+            reply,
+            400,
+            "وعده غذایی باید ناهار یا شام باشد."
           );
         }
 
@@ -583,7 +594,8 @@ export async function registerOperationsRoutes(app, pool) {
         const standard = await getDailyStandard(
           pool,
           access.warehouse,
-          date
+          date,
+          mealType
         );
 
         const draftResult = await pool.query(
@@ -591,37 +603,33 @@ export async function registerOperationsRoutes(app, pool) {
              id,
              document_number,
              document_date,
+             meal_type,
              status,
              description
            FROM warehouse_documents
            WHERE warehouse_id = $1
              AND document_type = 'issue'
              AND document_date = $2
+             AND meal_type = $3
              AND status = 'draft'
            ORDER BY created_at DESC`,
-          [
-            warehouseId,
-            date,
-          ]
+          [warehouseId, date, mealType]
         );
 
         return {
           status: "success",
-
           warehouse: access.warehouse,
-
           date,
-
+          meal_type: mealType,
           lines: standard.lines,
-
           missing_analysis: standard.missing_analysis,
-
           missing_conversions: standard.missing_conversions,
-
           existing_draft_documents: draftResult.rows,
 
           note:
-            "مقادیر استاندارد از توزیع‌های نهایی‌شده همان روز محاسبه شده‌اند. این API فقط اطلاعات آماده‌سازی را می‌خواند و حواله‌ای ایجاد یا ثبت نمی‌کند.",
+            mealType === "lunch"
+              ? "مقادیر استاندارد از توزیع‌های نهایی‌شده ناهار و ناهار نوع دوم محاسبه شده‌اند. این API فقط اطلاعات آماده‌سازی را می‌خواند و حواله‌ای ایجاد یا ثبت نمی‌کند."
+              : "مقادیر استاندارد از توزیع‌های نهایی‌شده شام محاسبه شده‌اند. این API فقط اطلاعات آماده‌سازی را می‌خواند و حواله‌ای ایجاد یا ثبت نمی‌کند.",
         };
 
       } catch (error) {
@@ -649,6 +657,7 @@ export async function registerOperationsRoutes(app, pool) {
         );
 
         const date = request.query?.date;
+        const mealType = request.query?.meal_type;
 
         if (!warehouseId) {
           return sendError(
@@ -663,6 +672,14 @@ export async function registerOperationsRoutes(app, pool) {
             reply,
             400,
             "تاریخ معتبر نیست."
+          );
+        }
+
+        if (!validMealType(mealType)) {
+          return sendError(
+            reply,
+            400,
+            "وعده غذایی باید ناهار یا شام باشد."
           );
         }
 
@@ -693,13 +710,15 @@ export async function registerOperationsRoutes(app, pool) {
         const standard = await getDailyStandard(
           pool,
           access.warehouse,
-          date
+          date,
+          mealType
         );
 
         const actualRows = await getPostedIssueTotals(
           pool,
           warehouseId,
-          date
+          date,
+          mealType
         );
 
         const combined = new Map();
@@ -707,13 +726,9 @@ export async function registerOperationsRoutes(app, pool) {
         for (const line of standard.lines) {
           combined.set(line.ingredient_id, {
             ingredient_id: line.ingredient_id,
-
             ingredient_name: line.ingredient_name,
-
             base_unit: line.base_unit,
-
             standard_quantity: line.standard_quantity,
-
             actual_quantity: 0,
           });
         }
@@ -723,13 +738,9 @@ export async function registerOperationsRoutes(app, pool) {
 
           const current = combined.get(id) ?? {
             ingredient_id: id,
-
             ingredient_name: actual.ingredient_name,
-
             base_unit: actual.base_unit,
-
             standard_quantity: 0,
-
             actual_quantity: 0,
           };
 
@@ -771,19 +782,15 @@ export async function registerOperationsRoutes(app, pool) {
 
         return {
           status: "success",
-
           warehouse: access.warehouse,
-
           date,
-
+          meal_type: mealType,
           lines,
-
           missing_analysis: standard.missing_analysis,
-
           missing_conversions: standard.missing_conversions,
 
           note:
-            "مصرف واقعی بر اساس حواله‌های خروج ثبت‌شده (posted) همان روز محاسبه شده است. اقلام خارج از برنامه به‌عنوان اضافه‌مصرف استاندارد طبقه‌بندی نشده‌اند.",
+            "مصرف واقعی بر اساس حواله‌های خروج نهایی‌شده همان وعده محاسبه شده است. اقلام خارج از برنامه به‌عنوان اضافه‌مصرف استاندارد طبقه‌بندی نشده‌اند.",
         };
 
       } catch (error) {
