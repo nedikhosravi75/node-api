@@ -1,3 +1,4 @@
+import { registerOperationsRoutes } from "./operations.routes.js";
 import Fastify from "fastify";
 import pg from "pg";
 import { registerAuthRoutes } from "./auth.routes.js";
@@ -77,6 +78,7 @@ app.addHook("preHandler", async (request, reply) => {
   }
 });
 await registerWarehouseRoutes(app, pool);
+await registerOperationsRoutes(app, pool);
 // ==========================================
 // Projects
 // ==========================================
