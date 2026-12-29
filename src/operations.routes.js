@@ -495,17 +495,67 @@ export async function registerOperationsRoutes(app, pool) {
         required.set(id, current);
       }
 
+     
       const stock = await getUsableStock(pool, warehouse.id);
+
+      const safetySettingsResult = await pool.query(
+        `SELECT
+           ingredient_id,
+           COALESCE(safety_stock_percent, 5) AS safety_stock_percent
+         FROM warehouse_reorder_settings
+         WHERE warehouse_id = $1`,
+        [warehouse.id]
+      );
+
+      const safetySettings = new Map(
+        safetySettingsResult.rows.map((row) => [
+          Number(row.ingredient_id),
+          numberOf(row.safety_stock_percent),
+        ])
+      );
 
       const lines = [...required.values()]
         .sort((a, b) =>
           a.ingredient_name.localeCompare(b.ingredient_name, "fa")
         )
         .map((item) => {
-          const withBuffer = item.standard_quantity * 1.10;
+          // محاسبه داخلی نیاز تأمین؛ درصد بافر به پاسخ نمایش داده نمی‌شود.
+          const procurementRequirement =
+            item.standard_quantity * 1.10;
+
           const available = stock.get(item.ingredient_id) ?? 0;
+          const safetyPercent =
+            safetySettings.get(item.ingredient_id) ?? 5;
+
+          const reservedStock =
+            available * safetyPercent / 100;
+
+          const usableStock = Math.max(
+            0,
+            available - reservedStock
+          );
 
           return {
+            ...item,
+            procurement_requirement: procurementRequirement,
+            available_stock: available,
+            usable_stock: usableStock,
+            procurement_shortfall: Math.max(
+              0,
+              procurementRequirement - usableStock
+            ),
+          };
+        });
+
+      return {
+        status: "success",
+        warehouse,
+        period: { from, to },
+        count: lines.length,
+        lines,
+        incomplete_analysis: [...incomplete.values()],
+      };
+
             ...item,
             safety_buffer_percent: 10,
             required_with_buffer: withBuffer,
