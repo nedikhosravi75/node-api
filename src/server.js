@@ -1144,9 +1144,12 @@ app.put("/api/menu-plans", async (request, reply) => {
     }
 
     if (error.code === "23505") {
-      return sendError(reply, 409, "A conflicting menu plan item already exists");
-    }
-
+  return sendError(
+    reply,
+    409,
+    "برای این مرکز و ماه، برنامه غذایی قبلاً ثبت شده است. صفحه را مجدداً بارگذاری کنید."
+  );
+}
     request.log.error(error);
     return sendError(reply, 400, error.message || "Failed to save menu plan");
   } finally {
