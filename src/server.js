@@ -29,7 +29,46 @@ const parseId = (value) => {
 
 const sendError = (reply, statusCode, message) =>
   reply.code(statusCode).send({ status: "error", message });
+// ==========================================
+// Meal Plan access control
+// ==========================================
 
+const canAccessMealPlanCenter = async (request, projectId, centerId) => {
+  const user = request.user;
+
+  if (!user) return false;
+
+  const role = user.role_code;
+
+  const centerResult = await pool.query(
+    `SELECT id, project_id
+     FROM food_centers
+     WHERE id = $1
+       AND project_id = $2
+       AND is_active = true`,
+    [centerId, projectId]
+  );
+
+  if (!centerResult.rowCount) return false;
+
+  if (role === "SYSTEM_ADMIN") {
+    return true;
+  }
+
+  if (role === "PROJECT_MANAGER") {
+    return Number(user.project_id) === projectId;
+  }
+
+  if (
+    role === "CENTER_OPERATOR" ||
+    role === "SUPERVISOR" ||
+    role === "WAREHOUSE_OPERATOR"
+  ) {
+    return Number(user.center_id) === centerId;
+  }
+
+  return false;
+};
 // ==========================================
 // Health check
 // ==========================================
@@ -828,7 +867,15 @@ app.get("/api/menu-plans", async (request, reply) => {
   const centerId = parseId(request.query.center_id);
   const year = Number(request.query.year);
   const month = Number(request.query.month);
+  const allowed = await canAccessMealPlanCenter(
+    request,
+    projectId,
+    centerId
+  );
 
+  if (!allowed) {
+    return sendError(reply, 403, "شما به این مرکز دسترسی ندارید");
+  }
   if (
     !projectId || !centerId ||
     !Number.isSafeInteger(year) || year <= 0 ||
@@ -935,7 +982,27 @@ app.put("/api/menu-plans", async (request, reply) => {
   ) {
     return sendError(reply, 400, "Invalid menu plan data");
   }
+  const allowed = await canAccessMealPlanCenter(
+    request,
+    projectId,
+    centerId
+  );
 
+  if (!allowed) {
+    return sendError(reply, 403, "شما به این مرکز دسترسی ندارید");
+  }
+
+  const allowedRoles = [
+    "SYSTEM_ADMIN",
+    "PROJECT_MANAGER",
+    "CENTER_OPERATOR",
+    "SUPERVISOR",
+    "WAREHOUSE_OPERATOR",
+  ];
+
+  if (!allowedRoles.includes(request.user?.role_code)) {
+    return sendError(reply, 403, "شما مجوز مدیریت برنامه غذایی را ندارید");
+  }
   try {
     mealPlanValidateItems(items, jalaliYear, jalaliMonth);
   } catch (error) {
@@ -972,8 +1039,10 @@ app.put("/api/menu-plans", async (request, reply) => {
       [projectId, centerId, jalaliYear, jalaliMonth]
     );
 
-    let planId;
+      let planId;
     let newVersion;
+
+    const userRole = request.user.role_code;
 
     if (!existingResult.rowCount) {
       if (correction_request_id || expected_version !== undefined && Number(expected_version) !== 0) {
@@ -998,6 +1067,9 @@ app.put("/api/menu-plans", async (request, reply) => {
       newVersion = Number(insertResult.rows[0].version);
     } else {
       const plan = existingResult.rows[0];
+            if (userRole === "WAREHOUSE_OPERATOR") {
+        throw new Error("WAREHOUSE_OPERATOR_READ_ONLY");
+      }
       planId = plan.id;
 
       if (Number(expected_version) !== Number(plan.version)) {
@@ -1060,7 +1132,13 @@ app.put("/api/menu-plans", async (request, reply) => {
     };
   } catch (error) {
     await client.query("ROLLBACK");
-
+    if (error.message === "WAREHOUSE_OPERATOR_READ_ONLY") {
+      return sendError(
+        reply,
+        403,
+        "انباردار فقط مجاز به ثبت اولیه برنامه غذایی است و امکان ویرایش برنامه ثبت‌شده را ندارد"
+      );
+    }
     if (error.message === "VERSION_CONFLICT") {
       return sendError(reply, 409, "The plan has changed. Please reload it before saving");
     }
@@ -1080,20 +1158,39 @@ app.put("/api/menu-plans", async (request, reply) => {
 // Finalize menu plan and create revision
 // ==========================================
 
+
 app.post("/api/menu-plans/:planId/finalize", async (request, reply) => {
   const planId = parseId(request.params.planId);
   const {
     expected_version,
-    finalized_by,
     correction_request_id,
   } = request.body || {};
 
-  if (!planId || !String(finalized_by || "").trim()) {
-    return sendError(reply, 400, "Valid planId and finalized_by are required");
+  if (!planId) {
+    return sendError(reply, 400, "Valid planId is required");
   }
 
-  if (String(finalized_by).trim().length > 200) {
-    return sendError(reply, 400, "finalized_by must not exceed 200 characters");
+  const user = request.user;
+
+  const allowedRoles = [
+    "SYSTEM_ADMIN",
+    "PROJECT_MANAGER",
+    "CENTER_OPERATOR",
+    "SUPERVISOR",
+  ];
+
+  if (!user || !allowedRoles.includes(user.role_code)) {
+    return sendError(
+      reply,
+      403,
+      "شما مجوز نهایی‌سازی برنامه غذایی را ندارید"
+    );
+  }
+
+  const finalizedBy = String(user.full_name || "").trim();
+
+  if (!finalizedBy || finalizedBy.length > 200) {
+    return sendError(reply, 400, "Invalid authenticated user name");
   }
 
   const client = await pool.connect();
@@ -1109,9 +1206,22 @@ app.post("/api/menu-plans/:planId/finalize", async (request, reply) => {
       [planId]
     );
 
-    if (!planResult.rowCount) throw new Error("Menu plan not found");
+    if (!planResult.rowCount) {
+      throw new Error("Menu plan not found");
+    }
 
     const plan = planResult.rows[0];
+
+    // Verify access to the plan's actual project and center.
+    const allowed = await canAccessMealPlanCenter(
+      request,
+      Number(plan.project_id),
+      Number(plan.center_id)
+    );
+
+    if (!allowed) {
+      throw new Error("FORBIDDEN_PLAN_ACCESS");
+    }
 
     if (Number(expected_version) !== Number(plan.version)) {
       throw new Error("VERSION_CONFLICT");
@@ -1121,7 +1231,10 @@ app.post("/api/menu-plans/:planId/finalize", async (request, reply) => {
 
     if (plan.status === "finalized") {
       const correctionId = parseId(correction_request_id);
-      if (!correctionId) throw new Error("An approved correction request is required");
+
+      if (!correctionId) {
+        throw new Error("An approved correction request is required");
+      }
 
       const correctionResult = await client.query(
         `SELECT *
@@ -1155,9 +1268,15 @@ app.post("/api/menu-plans/:planId/finalize", async (request, reply) => {
       [planId]
     );
 
-    if (!itemsResult.rowCount) throw new Error("A plan must contain at least one food");
+    if (!itemsResult.rowCount) {
+      throw new Error("A plan must contain at least one food");
+    }
 
-    if (itemsResult.rows.some((item) => Number(item.planned_portions) <= 0)) {
+    if (
+      itemsResult.rows.some(
+        (item) => Number(item.planned_portions) <= 0
+      )
+    ) {
       throw new Error("All planned portions must be greater than zero");
     }
 
@@ -1210,7 +1329,7 @@ app.post("/api/menu-plans/:planId/finalize", async (request, reply) => {
         correction ? correction.reason : "Initial finalization",
         correction ? correction.requested_by : null,
         correction ? correction.approved_by : null,
-        String(finalized_by).trim(),
+        finalizedBy,
         JSON.stringify(snapshot),
       ]
     );
@@ -1237,7 +1356,19 @@ app.post("/api/menu-plans/:planId/finalize", async (request, reply) => {
     await client.query("ROLLBACK");
 
     if (error.message === "VERSION_CONFLICT") {
-      return sendError(reply, 409, "The plan has changed. Please reload it before finalizing");
+      return sendError(
+        reply,
+        409,
+        "The plan has changed. Please reload it before finalizing"
+      );
+    }
+
+    if (error.message === "FORBIDDEN_PLAN_ACCESS") {
+      return sendError(reply, 403, "شما به این برنامه غذایی دسترسی ندارید");
+    }
+
+    if (error.message === "Menu plan not found") {
+      return sendError(reply, 404, error.message);
     }
 
     request.log.error(error);
@@ -1253,34 +1384,69 @@ app.post("/api/menu-plans/:planId/finalize", async (request, reply) => {
 
 app.post("/api/menu-plans/:planId/corrections", async (request, reply) => {
   const planId = parseId(request.params.planId);
-  const { reason, requested_by } = request.body || {};
+  const { reason } = request.body || {};
 
-  if (
-    !planId ||
-    typeof reason !== "string" || !reason.trim() ||
-    typeof requested_by !== "string" || !requested_by.trim()
-  ) {
-    return sendError(reply, 400, "planId, reason and requested_by are required");
+  if (!planId || typeof reason !== "string" || !reason.trim()) {
+    return sendError(reply, 400, "planId and reason are required");
   }
 
-  if (requested_by.trim().length > 200) {
-    return sendError(reply, 400, "requested_by must not exceed 200 characters");
+  if (reason.trim().length > 2000) {
+    return sendError(reply, 400, "reason must not exceed 2000 characters");
+  }
+
+  const user = request.user;
+
+  const allowedRoles = [
+    "SYSTEM_ADMIN",
+    "PROJECT_MANAGER",
+    "CENTER_OPERATOR",
+    "SUPERVISOR",
+  ];
+
+  if (!user || !allowedRoles.includes(user.role_code)) {
+    return sendError(
+      reply,
+      403,
+      "شما مجوز ثبت درخواست اصلاحیه را ندارید"
+    );
+  }
+
+  const requestedBy = String(user.full_name || "").trim();
+
+  if (!requestedBy || requestedBy.length > 200) {
+    return sendError(reply, 400, "Invalid authenticated user name");
   }
 
   try {
     const planResult = await pool.query(
-      `SELECT id, version, status
+      `SELECT id, project_id, center_id, version, status
        FROM meal_plans
        WHERE id = $1`,
       [planId]
     );
 
-    if (!planResult.rowCount) return sendError(reply, 404, "Menu plan not found");
+    if (!planResult.rowCount) {
+      return sendError(reply, 404, "Menu plan not found");
+    }
 
     const plan = planResult.rows[0];
 
+    const allowed = await canAccessMealPlanCenter(
+      request,
+      Number(plan.project_id),
+      Number(plan.center_id)
+    );
+
+    if (!allowed) {
+      return sendError(reply, 403, "شما به این برنامه غذایی دسترسی ندارید");
+    }
+
     if (plan.status !== "finalized") {
-      return sendError(reply, 409, "Only finalized plans can have correction requests");
+      return sendError(
+        reply,
+        409,
+        "Only finalized plans can have correction requests"
+      );
     }
 
     const result = await pool.query(
@@ -1288,7 +1454,7 @@ app.post("/api/menu-plans/:planId/corrections", async (request, reply) => {
        (meal_plan_id, reason, requested_by, base_version)
        VALUES ($1, $2, $3, $4)
        RETURNING *`,
-      [planId, reason.trim(), requested_by.trim(), plan.version]
+      [planId, reason.trim(), requestedBy, plan.version]
     );
 
     return reply.code(201).send({
@@ -1299,28 +1465,42 @@ app.post("/api/menu-plans/:planId/corrections", async (request, reply) => {
     if (error.code === "23505") {
       return sendError(reply, 409, "A pending correction request already exists");
     }
+
     request.log.error(error);
     return sendError(reply, 500, "Could not create correction request");
   }
 });
-
-// ==========================================
-// Approve correction request
-// ==========================================
-
 app.post(
   "/api/menu-plans/:planId/corrections/:correctionId/approve",
   async (request, reply) => {
     const planId = parseId(request.params.planId);
     const correctionId = parseId(request.params.correctionId);
-    const { approved_by } = request.body || {};
 
-    if (!planId || !correctionId || !String(approved_by || "").trim()) {
-      return sendError(reply, 400, "Valid IDs and approved_by are required");
+    if (!planId || !correctionId) {
+      return sendError(reply, 400, "Valid planId and correctionId are required");
     }
 
-    if (String(approved_by).trim().length > 200) {
-      return sendError(reply, 400, "approved_by must not exceed 200 characters");
+    const user = request.user;
+
+    const allowedRoles = [
+      "SYSTEM_ADMIN",
+      "PROJECT_MANAGER",
+      "CENTER_OPERATOR",
+      "SUPERVISOR",
+    ];
+
+    if (!user || !allowedRoles.includes(user.role_code)) {
+      return sendError(
+        reply,
+        403,
+        "شما مجوز تأیید درخواست اصلاحیه را ندارید"
+      );
+    }
+
+    const approvedBy = String(user.full_name || "").trim();
+
+    if (!approvedBy || approvedBy.length > 200) {
+      return sendError(reply, 400, "Invalid authenticated user name");
     }
 
     const client = await pool.connect();
@@ -1329,18 +1509,32 @@ app.post(
       await client.query("BEGIN");
 
       const planResult = await client.query(
-        `SELECT id, version, status
+        `SELECT id, project_id, center_id, version, status
          FROM meal_plans
          WHERE id = $1
          FOR UPDATE`,
         [planId]
       );
 
-      if (!planResult.rowCount || planResult.rows[0].status !== "finalized") {
-        throw new Error("Finalized menu plan not found");
+      if (!planResult.rowCount) {
+        throw new Error("Menu plan not found");
       }
 
       const plan = planResult.rows[0];
+
+      const allowed = await canAccessMealPlanCenter(
+        request,
+        Number(plan.project_id),
+        Number(plan.center_id)
+      );
+
+      if (!allowed) {
+        throw new Error("FORBIDDEN_PLAN_ACCESS");
+      }
+
+      if (plan.status !== "finalized") {
+        throw new Error("Finalized menu plan not found");
+      }
 
       const correctionResult = await client.query(
         `SELECT *
@@ -1359,7 +1553,9 @@ app.post(
       const correction = correctionResult.rows[0];
 
       if (Number(correction.base_version) !== Number(plan.version)) {
-        throw new Error("The plan has changed since the correction was requested");
+        throw new Error(
+          "The plan has changed since the correction was requested"
+        );
       }
 
       const result = await client.query(
@@ -1369,14 +1565,26 @@ app.post(
              approved_at = NOW()
          WHERE id = $2
          RETURNING *`,
-        [String(approved_by).trim(), correctionId]
+        [approvedBy, correctionId]
       );
 
       await client.query("COMMIT");
 
-      return { status: "success", correction: result.rows[0] };
+      return {
+        status: "success",
+        correction: result.rows[0],
+      };
     } catch (error) {
       await client.query("ROLLBACK");
+
+      if (error.message === "FORBIDDEN_PLAN_ACCESS") {
+        return sendError(reply, 403, "شما به این برنامه غذایی دسترسی ندارید");
+      }
+
+      if (error.message === "Menu plan not found") {
+        return sendError(reply, 404, error.message);
+      }
+
       request.log.error(error);
       return sendError(reply, 400, error.message || "Could not approve correction");
     } finally {
@@ -1389,23 +1597,92 @@ app.post(
 // Reject correction request
 // ==========================================
 
+
 app.post(
   "/api/menu-plans/:planId/corrections/:correctionId/reject",
   async (request, reply) => {
     const planId = parseId(request.params.planId);
     const correctionId = parseId(request.params.correctionId);
-    const { rejected_by } = request.body || {};
 
-    if (!planId || !correctionId || !String(rejected_by || "").trim()) {
-      return sendError(reply, 400, "Valid IDs and rejected_by are required");
+    if (!planId || !correctionId) {
+      return sendError(
+        reply,
+        400,
+        "Valid planId and correctionId are required"
+      );
     }
 
-    if (String(rejected_by).trim().length > 200) {
-      return sendError(reply, 400, "rejected_by must not exceed 200 characters");
+    const user = request.user;
+
+    const allowedRoles = [
+      "SYSTEM_ADMIN",
+      "PROJECT_MANAGER",
+      "CENTER_OPERATOR",
+      "SUPERVISOR",
+    ];
+
+    if (!user || !allowedRoles.includes(user.role_code)) {
+      return sendError(
+        reply,
+        403,
+        "شما مجوز رد درخواست اصلاحیه را ندارید"
+      );
     }
+
+    const rejectedBy = String(user.full_name || "").trim();
+
+    if (!rejectedBy || rejectedBy.length > 200) {
+      return sendError(reply, 400, "Invalid authenticated user name");
+    }
+
+    const client = await pool.connect();
 
     try {
-      const result = await pool.query(
+      await client.query("BEGIN");
+
+      const planResult = await client.query(
+        `SELECT id, project_id, center_id, status
+         FROM meal_plans
+         WHERE id = $1
+         FOR UPDATE`,
+        [planId]
+      );
+
+      if (!planResult.rowCount) {
+        throw new Error("Menu plan not found");
+      }
+
+      const plan = planResult.rows[0];
+
+      const allowed = await canAccessMealPlanCenter(
+        request,
+        Number(plan.project_id),
+        Number(plan.center_id)
+      );
+
+      if (!allowed) {
+        throw new Error("FORBIDDEN_PLAN_ACCESS");
+      }
+
+      if (plan.status !== "finalized") {
+        throw new Error("Only finalized plans can have correction requests");
+      }
+
+      const correctionResult = await client.query(
+        `SELECT id
+         FROM meal_plan_correction_requests
+         WHERE id = $1
+           AND meal_plan_id = $2
+           AND status = 'pending'
+         FOR UPDATE`,
+        [correctionId, planId]
+      );
+
+      if (!correctionResult.rowCount) {
+        throw new Error("Pending correction request not found");
+      }
+
+      const result = await client.query(
         `UPDATE meal_plan_correction_requests
          SET status = 'rejected',
              rejected_by = $1,
@@ -1414,31 +1691,83 @@ app.post(
            AND meal_plan_id = $3
            AND status = 'pending'
          RETURNING *`,
-        [String(rejected_by).trim(), correctionId, planId]
+        [rejectedBy, correctionId, planId]
       );
 
-      if (!result.rowCount) {
-        return sendError(reply, 404, "Pending correction request not found");
+      await client.query("COMMIT");
+
+      return {
+        status: "success",
+        correction: result.rows[0],
+      };
+    } catch (error) {
+      await client.query("ROLLBACK");
+
+      if (error.message === "FORBIDDEN_PLAN_ACCESS") {
+        return sendError(
+          reply,
+          403,
+          "شما به این برنامه غذایی دسترسی ندارید"
+        );
       }
 
-      return { status: "success", correction: result.rows[0] };
-    } catch (error) {
+      if (error.message === "Menu plan not found") {
+        return sendError(reply, 404, error.message);
+      }
+
       request.log.error(error);
-      return sendError(reply, 500, "Could not reject correction");
+      return sendError(
+        reply,
+        400,
+        error.message || "Could not reject correction"
+      );
+    } finally {
+      client.release();
     }
   }
 );
+
 
 // ==========================================
 // Get menu plan revision history
 // ==========================================
 
+
 app.get("/api/menu-plans/:planId/revisions", async (request, reply) => {
   const planId = parseId(request.params.planId);
 
-  if (!planId) return sendError(reply, 400, "Invalid plan ID");
+  if (!planId) {
+    return sendError(reply, 400, "Invalid plan ID");
+  }
 
   try {
+    const planResult = await pool.query(
+      `SELECT id, project_id, center_id
+       FROM meal_plans
+       WHERE id = $1`,
+      [planId]
+    );
+
+    if (!planResult.rowCount) {
+      return sendError(reply, 404, "Menu plan not found");
+    }
+
+    const plan = planResult.rows[0];
+
+    const allowed = await canAccessMealPlanCenter(
+      request,
+      Number(plan.project_id),
+      Number(plan.center_id)
+    );
+
+    if (!allowed) {
+      return sendError(
+        reply,
+        403,
+        "شما به سوابق این برنامه غذایی دسترسی ندارید"
+      );
+    }
+
     const result = await pool.query(
       `SELECT *
        FROM meal_plan_revisions
