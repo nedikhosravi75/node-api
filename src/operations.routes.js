@@ -554,28 +554,7 @@ export async function registerOperationsRoutes(app, pool) {
         count: lines.length,
         lines,
         incomplete_analysis: [...incomplete.values()],
-      };
-
-            ...item,
-            safety_buffer_percent: 10,
-            required_with_buffer: withBuffer,
-            available_stock: available,
-            procurement_shortfall: Math.max(
-              0,
-              withBuffer - available
-            ),
-          };
-        });
-
-      return {
-        status: "success",
-        warehouse,
-        period: { from, to },
-        safety_buffer_percent: 10,
-        count: lines.length,
-        lines,
-        incomplete_analysis: [...incomplete.values()],
-      };
+      };       
 
     } catch (error) {
       request.log.error(error);
